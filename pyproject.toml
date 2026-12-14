@@ -1,0 +1,9 @@
+[project]
+name = "agentweather"
+version = "0.1.0"
+description = "Serverless 24-hour multi-metric weather and AQI forecasting system with LangGraph agents"
+requires-python = "==3.12.*"
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
