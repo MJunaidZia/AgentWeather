@@ -186,7 +186,7 @@ def check_hopsworks(api_key: str | None, project_name: str | None, host: str) ->
         return CheckResult(
             service,
             "PASS",
-            f"Connected to project '{project.name}' (FS={fs.name}, MR={mr.name}).",
+            f"Connected to project '{project.name}' (FS={fs.name}, MR={mr}).",
         )
     except Exception as exc:  # noqa: BLE001
         return CheckResult(service, "FAIL", redact_secrets(str(exc), [api_key]))
