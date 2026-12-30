@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import types
+from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 import pytest
@@ -67,7 +68,17 @@ def test_all_checks_pass_with_mocked_services(monkeypatch: pytest.MonkeyPatch) -
         elif "openweathermap.org/data/2.5/air_pollution" in url:
             resp.json.return_value = {"list": [{"main": {"aqi": 3}}]}
         elif "waqi.info" in url:
-            resp.json.return_value = {"status": "ok", "data": {"aqi": 112}}
+            assert "/feed/@11790/" in url
+            fresh_iso = datetime.now(timezone.utc).isoformat()
+            resp.json.return_value = {
+                "status": "ok",
+                "data": {
+                    "idx": 11790,
+                    "aqi": 112,
+                    "city": {"name": "Karachi US Consulate, Pakistan"},
+                    "time": {"iso": fresh_iso},
+                },
+            }
         elif "open-meteo.com" in url:
             resp.json.return_value = {"current": {"uv_index": 6.2}}
         else:
@@ -133,6 +144,28 @@ def test_missing_keys_report_missing_status(monkeypatch: pytest.MonkeyPatch) -> 
     assert by_service["Open-Meteo (UV Index)"] == "PASS"
     assert by_service["OpenWeather 2.5 (Weather)"] == "MISSING"
     assert by_service["OpenWeather 2.5 (Air Pollution)"] == "MISSING"
-    assert by_service["AQICN (WAQI)"] == "MISSING"
+    assert by_service["AQICN (WAQI @11790)"] == "MISSING"
     assert by_service["Groq LLM API"] == "MISSING"
     assert by_service["Hopsworks (FS + MR)"] == "MISSING"
+
+
+def test_aqicn_stale_station_fails_and_prints_age(monkeypatch: pytest.MonkeyPatch) -> None:
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.raise_for_status.return_value = None
+    mock_resp.json.return_value = {
+        "status": "ok",
+        "data": {
+            "idx": 11790,
+            "aqi": 161,
+            "city": {"name": "Karachi US Consulate, Pakistan"},
+            "time": {"iso": "2025-03-04T16:00:00+05:00", "v": 1741104000},
+        },
+    }
+    monkeypatch.setattr(cc.requests, "get", lambda *a, **kw: mock_resp)
+    fixed_now = datetime(2025, 3, 4, 20, 0, tzinfo=timezone.utc)  # 9h after 11:00Z
+    result = cc.check_aqicn("24.8607", "67.0011", "tok", now_utc=fixed_now)
+    assert result.status == "FAIL"
+    assert "idx=11790" in result.detail
+    assert "age=9.0h" in result.detail
+    assert "STALE" in result.detail

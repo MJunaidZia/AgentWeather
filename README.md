@@ -15,7 +15,8 @@ and wind direction sin/cos) for **Karachi**.
 - `docs/` — Project documentation, `ISSUES_AND_FIXES.md`, `LEARNING_LOG.md`, and final report
 - `notebooks/` — Exploratory data analysis (EDA) notebooks
 - `scripts/` — CLI utility scripts (connectivity checks, historical backfill runner)
-- `src/features/` — Data ingestion, fusion/imputation, and leakage-safe feature engineering
+- `src/data/` — Data ingestion clients, fusion, causal imputation, and quality checks
+- `src/features/` — Leakage-safe feature engineering (Phase 2)
 - `src/training/` — 24h target shifting, time-based splits, SARIMAX/ML/PyTorch models, Model Registry
 - `src/explainability/` — SHAP and LIME forecast explanations
 - `src/agents/` — LangGraph multi-agent system (Forecast, Alert, Weather Report, Drift)

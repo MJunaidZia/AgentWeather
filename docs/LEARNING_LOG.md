@@ -10,3 +10,21 @@ Running summary of ML engineering concepts, design trade-offs, and practical les
 - **Training-Serving Skew:** A mismatch between how features are sourced or computed during training versus production inference. Selecting Open-Meteo for `uv_index` in both backfill and live ingestion, and excluding historical-unavailable `precipitation_probability` inputs, prevents this failure mode upfront.
 - **Secret Hygiene:** Separating `.env` (gitignored) from `.env.example` (committed placeholders) and redacting sensitive tokens from exception/log strings prevents accidental credential leaks in terminal logs or GitHub Actions output.
 - **Python Version Pinning:** Pinning Python (`3.12.10` in `.python-version`) after verifying compatibility with `hopsworks[python]` keeps local development and CI/CD runners aligned.
+
+---
+
+## Phase 1 — Data Sources, Fusion, Data Contract, and Causal Imputation
+
+- **Never Assume API Freshness or Coverage:** Live verification caught two silent data disasters before writing a single model line: AQICN `@11790` stopped updating on `2025-03-04` (664.7 days stale), and OpenWeather's `/air_pollution/history` timed out with HTTP 504 on `2026-12-29`. Always audit **actual responses**, not just docs.
+- **Station Pinning Beats City Names:** Querying WAQI with `keyword=karachi` matched two stations in Afyon, **Turkey** (`afion karachisar`). Pinning `feed/@11790/` prevents silent sensor swaps.
+- **API Timestamp Traps:** AQICN's `time.v` stores *local* wall-clock time disguised as UTC epoch seconds (5-hour shift for Karachi). Always prefer ISO 8601 strings carrying explicit timezone offsets (`time.iso`).
+- **Model-Family Skew Inside One Provider:** Even within Open-Meteo, `Archive (ERA5)` differs systematically from `Forecast` (`+7.14%` RH bias, `29.1°` wind-dir MAE). The **Historical Forecast API** matches live `Forecast(past_days)` identically (`0.0` bias, `1.0` corr), eliminating backfill-vs-serving skew.
+- **Scale Mismatch vs Comparable Units:** OpenWeather's `1–5` AQI is a coarse qualitative index, not the `0–500` US AQI scale (values `3–5` overlapped `84–166` EPA AQI). Computing US AQI ourselves via versioned May 2024 EPA breakpoints + causal 12h NowCast keeps target semantics transparent and reproducible across history and live runs.
+- **Interval-Ending vs Instantaneous Timestamps:** Rainfall (`precipitation_mm`, `rain_1h_mm`) accumulates over the *preceding* hour, so sub-hourly timestamps must `ceil('h')`, never `round('h')`, to keep targets aligned to the right hour.
+- **Strictly Causal Imputation:** Using `bfill` or linear interpolation leaks future observations into past timestamps. Tiered forward-fill + past same-hour-of-day stats, `sin/cos` wind imputation (avoiding the `350°/10° → 180°` wraparound trap), NOAA pure-Python solar-elevation night=0 UV, and leaving missing precipitation as `NaN` preserve zero future leakage — verified by mutating all data after time `t` and asserting earlier imputed outputs stay identical.
+- **Windows Application Control Discipline:** Isolating notebook execution to `nbclient` (dropping `nbconvert`/`turbohtml`) kept the local environment clean without touching OS security policies.
+- **Silent Geo-Lookup Drift:** `feed/geo:lat;lon/` silently jumped `590 km` across the border to Ahmedabad, India (`idx=13747`) when Karachi `@11790` went offline — proving why pinning station ID **and** asserting observation freshness (`age <= 6h`) are mandatory.
+- **Verify Window Definitions Empirically:** Comparing `nowcast_12h` vs `trailing_24h` vs `shifted_24h` against Open-Meteo's per-pollutant `us_aqi_*` sub-indices immediately explained the `corr 0.66 -> 0.9998` gap in one 5-second test.
+Ek point monitor aur 45 km ka grid model alag kyun hote hain (local traffic, industry, ozone chemistry)?
+Jis station se comparison kiya gaya wo ab zinda nahi, to us comparison se aap kya seekh sakte ho aur kya nahi?
+Jab kisi zinda ground truth ke baghair CAMS par train kar rahe ho, to alerts ke liye us ka kya risk hai?

@@ -1,5 +1,5 @@
-# Phase 0 core dependencies (Python 3.12.10 pinned in .python-version)
-# Note: Later phases will add pandas, numpy, scikit-learn, statsmodels,
+# Core dependencies (Python 3.12.10 pinned in .python-version)
+# Note: Later phases will add scikit-learn, statsmodels,
 # torch (CPU-only wheels in CI), shap, lime, langgraph, streamlit, plotly.
 requests>=2.32.0,<3.0.0
 python-dotenv>=1.0.1,<2.0.0
@@ -7,3 +7,5 @@ hopsworks[python]>=5.2,<5.3
 groq>=0.11.0,<2.0.0
 pytest>=8.3.0,<9.0.0
 pyarrow==24.0.0
+pandas==2.3.3
+numpy==2.4.6

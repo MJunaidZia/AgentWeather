@@ -1,0 +1,54 @@
+{
+  "status": "ok",
+  "data": {
+    "aqi": 161,
+    "idx": 11790,
+    "attributions": [
+      {
+        "url": "https://pk.usembassy.gov/",
+        "name": "Pakistan Air Quality Monitor - US EPA",
+        "logo": "US-StateDepartment.png"
+      },
+      {
+        "url": "https://waqi.info/",
+        "name": "World Air Quality Index Project"
+      }
+    ],
+    "city": {
+      "geo": [
+        24.8415,
+        67.0091
+      ],
+      "name": "Karachi US Consulate, Pakistan",
+      "url": "https://aqicn.org/city/pakistan/karachi/us-consulate",
+      "location": ""
+    },
+    "dominentpol": "pm25",
+    "iaqi": {
+      "dew": {
+        "v": -19
+      },
+      "h": {
+        "v": 3
+      },
+      "p": {
+        "v": 1016
+      },
+      "pm25": {
+        "v": 161
+      },
+      "t": {
+        "v": 31
+      },
+      "w": {
+        "v": 5.1
+      }
+    },
+    "time": {
+      "s": "2025-03-04 16:00:00",
+      "tz": "+05:00",
+      "v": 1741104000,
+      "iso": "2025-03-04T16:00:00+05:00"
+    }
+  }
+}

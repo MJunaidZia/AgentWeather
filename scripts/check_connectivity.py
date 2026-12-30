@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Callable, Iterable, Sequence
 from urllib.parse import quote
 
@@ -18,6 +19,8 @@ DEFAULT_TIMEOUT_SEC = 10
 DEFAULT_CITY_LAT = "24.8607"
 DEFAULT_CITY_LON = "67.0011"
 DEFAULT_HOPSWORKS_HOST = "c.app.hopsworks.ai"
+DEFAULT_AQICN_STATION_ID = "11790"
+MAX_AQICN_AGE_HOURS = 6.0
 REDACTED = "***REDACTED***"
 
 
@@ -109,22 +112,72 @@ def check_openweather_air_pollution(lat: str, lon: str, api_key: str | None) -> 
         return CheckResult(service, "FAIL", redact_secrets(str(exc), [api_key]))
 
 
-def check_aqicn(lat: str, lon: str, token: str | None) -> CheckResult:
-    """Verify AQICN/WAQI geo feed endpoint."""
-    service = "AQICN (WAQI)"
+def _parse_aqicn_obs_utc(time_block: dict) -> tuple[datetime | None, str]:
+    """Parse AQICN timestamp preferring `time.iso` (WAQI `time.v` stores local wall-clock as UTC)."""
+    iso_str = time_block.get("iso")
+    if iso_str:
+        dt = datetime.fromisoformat(str(iso_str).replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc), str(iso_str)
+    s_val = time_block.get("s")
+    tz_val = time_block.get("tz")
+    if s_val and tz_val:
+        combined = f"{s_val}{tz_val}"
+        return datetime.fromisoformat(combined).astimezone(timezone.utc), combined
+    v_val = time_block.get("v")
+    if v_val is not None:
+        dt = datetime.fromtimestamp(int(v_val), tz=timezone.utc)
+        return dt, dt.isoformat()
+    return None, "unknown"
+
+
+def check_aqicn(
+    lat: str,
+    lon: str,
+    token: str | None,
+    *,
+    station_id: str | int = DEFAULT_AQICN_STATION_ID,
+    max_age_hours: float = MAX_AQICN_AGE_HOURS,
+    now_utc: datetime | None = None,
+) -> CheckResult:
+    """Verify pinned AQICN/WAQI station feed and fail if the observation is stale (>6h)."""
+    service = f"AQICN (WAQI @{station_id})"
     if is_placeholder(token):
         return CheckResult(service, "MISSING", "AQICN_API_KEY is not set.")
     try:
+        # Always pin by numeric station ID (never geo:/city name, which silently jumps stations).
         status_code, payload = _get_json(
-            f"https://api.waqi.info/feed/geo:{lat};{lon}/",
+            f"https://api.waqi.info/feed/@{station_id}/",
             {"token": token or ""},
             secrets=[token],
         )
         if payload.get("status") != "ok":
             err_detail = redact_secrets(str(payload.get("data", "unknown error")), [token])
             return CheckResult(service, "FAIL", f"API status={payload.get('status')}: {err_detail}")
-        aqi = payload.get("data", {}).get("aqi", "n/a")
-        return CheckResult(service, "PASS", f"HTTP {status_code}, current AQI={aqi}.")
+
+        data = payload.get("data", {}) or {}
+        idx = data.get("idx", "unknown")
+        station_name = (data.get("city", {}) or {}).get("name", "unknown")
+        aqi = data.get("aqi", "n/a")
+        obs_utc, iso_label = _parse_aqicn_obs_utc(data.get("time", {}) or {})
+        ref_now = (now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+
+        if obs_utc is None:
+            return CheckResult(
+                service,
+                "FAIL",
+                f"HTTP {status_code}, idx={idx} '{station_name}', AQI={aqi}, time.iso missing (age=unknown).",
+            )
+
+        age_hours = (ref_now - obs_utc).total_seconds() / 3600.0
+        detail = (
+            f"HTTP {status_code}, idx={idx} '{station_name}', AQI={aqi}, "
+            f"time.iso={iso_label}, age={age_hours:.1f}h"
+        )
+        if age_hours > max_age_hours:
+            return CheckResult(service, "FAIL", f"{detail} (STALE > {max_age_hours:.0f}h threshold)")
+        return CheckResult(service, "PASS", detail)
     except Exception as exc:  # noqa: BLE001
         return CheckResult(service, "FAIL", redact_secrets(str(exc), [token]))
 
