@@ -352,6 +352,58 @@ def aggregate_aqicn_ground_truth(
     )
 
 
+def aggregate_aqicn_by_obs_hour(
+    readings: Sequence[dict[str, Any]],
+    *,
+    now_utc: datetime,
+    max_age_hours: float = 6.0,
+    min_required_pollutants: Sequence[str] = ("pm25",),
+    outlier_mad_multiplier: float = 3.5,
+    outlier_min_abs_diff: float = 50.0,
+) -> pd.DataFrame:
+    """Group readings by OBSERVATION hour (`obs_time` floored UTC) and compute median per hour.
+
+    Never mixes readings from different observation hours inside a single median.
+    Only stations fresh at ingestion (`age < max_age_hours`) and reporting required
+    pollutants enter the MAD-filtered median.
+    """
+    columns = [
+        "timestamp",
+        "aqicn_gt_median_aqi",
+        "aqicn_gt_station_count",
+        "aqicn_gt_outlier_ids",
+    ]
+    by_hour: dict[pd.Timestamp, list[dict[str, Any]]] = {}
+    for r in readings:
+        obs = r.get("observed_at_utc")
+        if obs is None:
+            continue
+        obs_hour = pd.Timestamp(obs).tz_convert("UTC").floor("h")
+        by_hour.setdefault(obs_hour, []).append(r)
+
+    rows: list[dict[str, Any]] = []
+    for obs_hour in sorted(by_hour.keys()):
+        gt = aggregate_aqicn_ground_truth(
+            by_hour[obs_hour],
+            now_utc=now_utc,
+            max_age_hours=max_age_hours,
+            min_required_pollutants=min_required_pollutants,
+            outlier_mad_multiplier=outlier_mad_multiplier,
+            outlier_min_abs_diff=outlier_min_abs_diff,
+        )
+        rows.append(
+            {
+                "timestamp": obs_hour,
+                "aqicn_gt_median_aqi": gt.median_aqi,
+                "aqicn_gt_station_count": int(gt.station_count_used),
+                "aqicn_gt_outlier_ids": ",".join(str(x) for x in gt.outlier_station_ids) if gt.outlier_station_ids else "",
+            }
+        )
+    if not rows:
+        return pd.DataFrame(columns=columns)
+    return pd.DataFrame(rows, columns=columns)
+
+
 def _to_float_or_none(value: Any) -> float | None:
     if value is None or value == "-":
         return None

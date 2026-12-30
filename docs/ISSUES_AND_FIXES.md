@@ -68,3 +68,10 @@ Running log of architectural decisions, API constraints, bugs encountered, and f
 - **Reason for Switching:** A live 14-city South Asian survey (`2026-12-29..2026-12-30`) proved **all 4 Pakistan US Embassy/Consulate AQICN stations are dead/stale** (`Karachi @11790` Mar 2025, `Lahore @11765` Feb 2025, `Peshawar @11791` Mar 2025, `Islamabad @11739` Feb 2026), all reporting only `pm25`. By contrast, **Delhi** has **38 active stations within 25 km** reporting all **6 pollutants** (`pm25,pm10,o3,no2,so2,co`) with sub-hour freshness (`@10111` primary, backups `@2554`, `@10705`, `@10124`).
 - **Fix:** Introduced strict multi-city YAML configuration (`config/settings.yaml`, `config/cities/delhi.yaml`, `config/cities/karachi.yaml`) and typed loader `src/config.py` (fails loudly on missing/unknown keys). Removed hardcoded Karachi defaults from `src/data/` and `scripts/` and removed `CITY_*` from `.env.example`. Kept `karachi.yaml` and Karachi fixtures as a tested second city. Added per-station AQICN freshness + median ground-truth aggregation with MAD outlier filtering (`max_age_hours=6`).
 - **AQI Target Alignment:** Per `PROJECT_CONTEXT.md`, canonical AQI target is now **Open-Meteo CAMS `us_aqi` (24h-average AQI)** in both history and live, with our `aqi.py` (trailing 24h, May 2024 EPA breakpoints) retained as a QA cross-check (warn if 48h mean abs diff > 5.0).
+
+---
+
+## [Phase 2] Hopsworks 5.2.5 `DELTA` Default Missing `deltalake` Library
+
+- **Issue:** `fs.get_or_create_feature_group(...)` defaulted to `time_travel_format="DELTA"`, failing with `Cannot use time_travel_format='DELTA': delta library is not installed.`
+- **Fix:** Explicitly passed `time_travel_format="ICEBERG"` in `ensure_feature_groups()` (`pyiceberg==0.12.0` is already installed with `hopsworks[python]>=5.2,<5.3`, so zero new compiled packages were needed). Verified full write/materialize/read UTC round-trip: Hopsworks returns `datetime64[us, Etc/UTC]` with zero timezone shift, normalized via `normalize_hopsworks_utc_timestamps()` in `src/utils/hopsworks_conn.py`.

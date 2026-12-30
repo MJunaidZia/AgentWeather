@@ -40,6 +40,26 @@ class HopsworksSession:
     cert_dir: Path
 
 
+def normalize_hopsworks_utc_timestamps(df: Any, columns: tuple[str, ...] | list[str]) -> Any:
+    """Normalize timestamp columns returned by Hopsworks reads to tz-aware UTC.
+
+    Hopsworks offline/online readers may return tz-naive UTC datetime64 values or
+    mixed precision across backends. Handle it in this single helper everywhere.
+    """
+    import pandas as pd
+
+    out = df.copy()
+    for col in columns:
+        if col not in out.columns:
+            continue
+        series = pd.to_datetime(out[col], errors="coerce")
+        if series.dt.tz is None:
+            out[col] = series.dt.tz_localize("UTC")
+        else:
+            out[col] = series.dt.tz_convert("UTC")
+    return out
+
+
 def _prepare_cert_dir(cert_dir: Path) -> Path:
     """Ensure the project-local certificate directory exists and configure Hopsworks env."""
     resolved = cert_dir.resolve()

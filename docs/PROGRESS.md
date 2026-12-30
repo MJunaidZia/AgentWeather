@@ -12,8 +12,8 @@
 - [x] **Step 1.7:** Run `check_connectivity.py` and `pytest` once (phase-1b ready)
 - [x] **Step 2.1:** Create `src/utils/hopsworks_conn.py` (project-local gitignored cert dir, Windows/Linux/CI safe, safe close) + unit tests
 - [x] **Step 2.2:** Verify Hopsworks free-tier limits & write `docs/feature_store_design.md`
-- [ ] **STOP POINT 1:** Present Feature Store design (<= 25 lines) and wait for `"go"`
-- [ ] **Step 2.3:** Create Hopsworks Feature Groups (`raw_observations`, `fused_hourly`, `features_hourly`)
-- [ ] **Step 2.4:** Implement `src/features/` + `docs/feature_catalog.md` + unit tests (correctness, local-time cyclical, no leakage)
-- [ ] **Step 2.5:** Implement `src/pipelines/feature_pipeline.py` (`--mode live|backfill --start --end --dry-run`) + tests (idempotency, partial failures, late data)
-- [ ] **Step 2.6:** Run live mode once against Hopsworks, verify row counts & 3-row sample, update `LEARNING_LOG.md`, give `phase-1b` and `phase-2` commit messages/tags
+- [x] **STOP POINT 1:** Present Feature Store design (<= 25 lines) and wait for `"go"`
+- [x] **Step 2.3:** Create Hopsworks Feature Groups (`raw_observations`, `fused_hourly`, `features_hourly`) with `time_travel_format="ICEBERG"` + UTC round-trip test
+- [x] **Step 2.4:** Implement `src/features/` + `docs/feature_catalog.md` + unit tests (correctness, local-time cyclical, no leakage)
+- [x] **Step 2.5:** Implement `src/pipelines/feature_pipeline.py` (`--mode live|backfill --start --end --dry-run`) + tests (336h lookback parity, obs-hour AQICN median, partial failures)
+- [x] **Step 2.6:** Run live mode once against Hopsworks, verify row counts & 3-row sample, update `LEARNING_LOG.md`, give `phase-1b` and `phase-2` commit messages/tags

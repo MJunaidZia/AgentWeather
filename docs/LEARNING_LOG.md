@@ -40,6 +40,21 @@ Running summary of ML engineering concepts, design trade-offs, and practical les
   1. Why do we compute **median** (with MAD outlier removal) across fresh Delhi AQICN stations instead of the **mean**?
   2. If we store UTC timestamps in Hopsworks, why must `hour_sin`/`hour_cos` be computed in `Asia/Kolkata` (`UTC+5:30`) rather than UTC?
   3. Why is `raw_observations` configured as **offline-only** while `fused_hourly` and `features_hourly` enable **online serving** in Hopsworks?
+
+---
+
+## Phase 2 — Feature Store Design, Past-Only Features & Live Pipeline
+
+- **Teaching Notes:**
+  - **Live lookback parity (`>= 336h`):** Live mode must fetch/read as far back as the longest imputation window (14-day Tier 3 = `336h`), not just the longest lag (`48h`), otherwise live imputation diverges from backfill.
+  - **Keying raw snapshots by `(city, source, snapshot_hour)`:** Freezes `age_hours_at_ingest` and preserves `obs_time` separately, so delayed station updates are auditable and never silently overwritten.
+  - **Never mix observation hours in a median:** Grouping AQICN readings by `obs_time` floored to UTC hour avoids blending a `06:00` reading with an `11:00` reading inside one "ground-truth" number.
+  - **Source of truth vs derived:** `raw_observations` + `fused_hourly` are durable truth; `features_hourly` is rebuildable (new feature set = new FG version). `ingested_at` on both makes late-data revisions auditable.
+  - **Hopsworks UTC round-trip & `ICEBERG`:** Testing a 1-row write/read *before* running the pipeline caught the missing `deltalake` default immediately and confirmed Hopsworks returns `datetime64[us, Etc/UTC]` with zero shift.
+- **3 Concept-Check Questions (Phase 2):**
+  1. Why would a 72-hour live lookback cause training/serving skew even though the longest lag feature is only `48h`?
+  2. Why is `rain_occurrence = (precipitation_mm > 0.1)` set to `NaN` when `precipitation_mm` is missing, rather than `0.0`?
+  3. Why do we store **unshifted** target columns in `features_hourly` and shift `t+1..t+24` only during training with a 24h purge gap?
 Ek point monitor aur 45 km ka grid model alag kyun hote hain (local traffic, industry, ozone chemistry)?
 Jis station se comparison kiya gaya wo ab zinda nahi, to us comparison se aap kya seekh sakte ho aur kya nahi?
 Jab kisi zinda ground truth ke baghair CAMS par train kar rahe ho, to alerts ke liye us ka kya risk hai?
