@@ -35,6 +35,8 @@ Code enforcing this contract: [fusion.py](../src/data/fusion.py), [aqi.py](../sr
 | `aqi` | `float64` | US AQI `[0, 500]` | **Causal 24h trailing mean** `(HH-23:00Z .. HH:00Z]` | EPA 2024 breakpoints on CAMS pollutants | EPA 2024 breakpoints on CAMS pollutants | `aqi_epa2024_from_openmeteo` (`trailing_24h`) | `[0.0, 500.0]` |
 
 > **Sub-hourly alignment rule (tested in `tests/test_fusion.py`):** If any source supplies a sub-hourly timestamp (e.g., `12:15Z`), **instantaneous** fields round to nearest hour (`12:00Z`), while **interval-ending sum** fields (`precipitation_mm`, `ow_rain_1h_mm`) use **`ceil('h')` (`13:00Z`)** so preceding-hour rainfall never leaks backward into `12:00Z`.
+>
+> **Delhi IST half-hour station timestamp rule:** Indian Standard Time (`Asia/Kolkata`, `UTC+5:30`) stations stamped at `:00 IST` (e.g., `11:00 IST`) arrive as **`:30 UTC`** (`05:30Z`) and are assigned to the **floored UTC hour** (`05:00Z`) for `aqicn_gt_median_aqi` aggregation. *(TODO: verify whether a 0h vs 1h lag better aligns `aqicn_gt_median_aqi` against CAMS `aqi` by cross-correlation once >= 14 days of live snapshots exist.)*
 
 ---
 

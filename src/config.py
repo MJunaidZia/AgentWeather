@@ -16,7 +16,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CONFIG_DIR = REPO_ROOT / "config"
 
-_SETTINGS_KEYS = frozenset({"active_city"})
+_SETTINGS_KEYS = frozenset({"active_city", "live_write_hours"})
 _CITY_TOP_KEYS = frozenset({"city", "aqicn", "data_history", "quality"})
 _CITY_META_KEYS = frozenset({"name", "slug", "country", "lat", "lon", "display_timezone"})
 _AQICN_KEYS = frozenset(
@@ -152,12 +152,26 @@ def _as_str(value: Any, context: str) -> str:
     return value.strip()
 
 
-def load_active_city_slug(config_dir: Path = DEFAULT_CONFIG_DIR) -> str:
-    """Read `active_city` from `config/settings.yaml`."""
+def load_settings(config_dir: Path = DEFAULT_CONFIG_DIR) -> dict[str, Any]:
+    """Load and validate `config/settings.yaml`."""
     settings_path = config_dir / "settings.yaml"
     data = _load_yaml_mapping(settings_path)
     _require_exact_keys(data, _SETTINGS_KEYS, str(settings_path))
-    return _as_str(data["active_city"], "settings.active_city").lower()
+    active = _as_str(data["active_city"], "settings.active_city").lower()
+    live_write_hours = _as_int(data["live_write_hours"], "settings.live_write_hours")
+    if live_write_hours < 1 or live_write_hours > 168:
+        raise ConfigError(f"settings.live_write_hours must be in [1, 168], got {live_write_hours}.")
+    return {"active_city": active, "live_write_hours": live_write_hours}
+
+
+def load_active_city_slug(config_dir: Path = DEFAULT_CONFIG_DIR) -> str:
+    """Read `active_city` from `config/settings.yaml`."""
+    return str(load_settings(config_dir)["active_city"])
+
+
+def load_live_write_hours(config_dir: Path = DEFAULT_CONFIG_DIR) -> int:
+    """Read `live_write_hours` from `config/settings.yaml`."""
+    return int(load_settings(config_dir)["live_write_hours"])
 
 
 def load_city_config(city_slug: str | None = None, *, config_dir: Path = DEFAULT_CONFIG_DIR) -> CityConfig:

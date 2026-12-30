@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import logging
 import os
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,7 @@ import numpy as np
 import pandas as pd
 from dotenv import load_dotenv
 
-from src.config import CityConfig, load_city_config
+from src.config import CityConfig, load_city_config, load_live_write_hours
 from src.data.aqi import cross_check_aqi_qa
 from src.data.aqicn import AqicnClient, aggregate_aqicn_by_obs_hour, parse_station_reading
 from src.data.fusion import OM_AQ_COLUMN_MAP, OM_WEATHER_COLUMN_MAP, align_hourly_utc, fuse_hourly_sources
@@ -260,9 +261,9 @@ def build_pipeline_tables(
     if history_fused is not None and not history_fused.empty:
         hist = history_fused.copy()
         hist["timestamp"] = pd.to_datetime(hist["timestamp"], utc=True)
-        # Keep only history rows strictly older than newly fetched rows unless filling missing slots.
         new_cols = [c for c in fused_new.columns if c in hist.columns or c == "timestamp"]
-        combined = pd.concat([hist[new_cols], fused_new], ignore_index=True)
+        non_empty = [f for f in (hist[new_cols], fused_new) if not f.empty]
+        combined = pd.concat(non_empty, ignore_index=True) if non_empty else pd.DataFrame(columns=new_cols)
         combined = combined.sort_values("timestamp", kind="mergesort").drop_duplicates(subset=["timestamp"], keep="last")
         # Rebuild a continuous hourly UTC spine across lookback + new window.
         spine = pd.DataFrame(
@@ -394,6 +395,18 @@ def ensure_feature_groups(fs: Any, *, time_travel_format: str = "ICEBERG") -> di
     return {"raw": fg_raw, "fused": fg_fused, "features": fg_features}
 
 
+def read_clean_raw_observations(fg_raw: Any, *, city_slug: str | None = None) -> pd.DataFrame:
+    """Read `raw_observations` excluding internal probe rows (e.g. `_utc_probe`)."""
+    df = fg_raw.read()
+    if df is None or df.empty:
+        return pd.DataFrame()
+    df = normalize_hopsworks_utc_timestamps(df, ("snapshot_hour", "obs_time", "ingested_at"))
+    df = df[~df["city"].astype(str).str.startswith("_")].copy()
+    if city_slug is not None:
+        df = df[df["city"] == city_slug].copy()
+    return df.reset_index(drop=True)
+
+
 def _read_fused_lookback(fg_fused: Any, *, city_slug: str, since_utc: pd.Timestamp) -> pd.DataFrame | None:
     """Read trailing lookback rows from `fused_hourly` for causal live imputation/lags."""
     try:
@@ -470,6 +483,156 @@ def fetch_sources(
     return om_w, om_aq, ow_w, ow_aq, aqicn_readings, errors
 
 
+def _insert_with_retry(
+    fg: Any,
+    df: pd.DataFrame,
+    *,
+    storage: str | None = None,
+    wait_for_job: bool = False,
+    max_retries: int = 3,
+    backoff_sec: float = 5.0,
+) -> None:
+    """Insert into a Hopsworks FG with bounded retry/backoff on transient Kafka/API errors."""
+    for attempt in range(max_retries + 1):
+        try:
+            fg.insert(df, storage=storage, write_options={"wait_for_job": wait_for_job})
+            return
+        except Exception as exc:  # noqa: BLE001
+            if attempt >= max_retries:
+                raise
+            delay = backoff_sec * (2**attempt)
+            logger.warning(
+                "Hopsworks insert failed on %s (attempt %d/%d): %s; retrying in %.1fs",
+                getattr(fg, "name", "fg"), attempt + 1, max_retries + 1, type(exc).__name__, delay,
+            )
+            time.sleep(delay)
+
+
+def _month_chunks(start_date: str, end_date: str) -> list[tuple[str, str]]:
+    """Split inclusive YYYY-MM-DD range into calendar-month chunks for resumable backfill."""
+    cur = pd.Timestamp(start_date).date()
+    end = pd.Timestamp(end_date).date()
+    if end < cur:
+        raise ValueError("end_date must be >= start_date.")
+    chunks: list[tuple[str, str]] = []
+    while cur <= end:
+        next_month = (pd.Timestamp(cur) + pd.offsets.MonthEnd(0)).date()
+        chunk_end = min(end, next_month)
+        chunks.append((cur.isoformat(), chunk_end.isoformat()))
+        cur = chunk_end + timedelta(days=1)
+    return chunks
+
+
+def _run_backfill_chunked(
+    *,
+    cfg: CityConfig,
+    start_date: str,
+    end_date: str,
+    dry_run: bool,
+    wait_for_job: bool,
+    resume: bool,
+    rate_limit_sleep_sec: float = 0.5,
+) -> dict[str, Any]:
+    """Backfill in monthly chunks, reading 336h lookback across chunk boundaries."""
+    chunks = _month_chunks(start_date, end_date)
+    total_raw = total_fused = total_feat = total_gaps = 0
+    chunk_logs: list[dict[str, Any]] = []
+    now_utc = datetime.now(timezone.utc)
+
+    existing_hours: set[pd.Timestamp] = set()
+    hw_ctx = None if dry_run else connect_hopsworks()
+    try:
+        fgs = None
+        if hw_ctx is not None:
+            hw = hw_ctx.__enter__()
+            fgs = ensure_feature_groups(hw.feature_store)
+            if resume:
+                try:
+                    ex = fgs["fused"].read()
+                    if ex is not None and not ex.empty:
+                        ex = normalize_hopsworks_utc_timestamps(ex, ("timestamp",))
+                        existing_hours = set(ex[ex["city"] == cfg.slug]["timestamp"])
+                except Exception as exc:  # noqa: BLE001
+                    logger.info("No existing fused_hourly for resume check (%s).", type(exc).__name__)
+
+        for idx, (c_start, c_end) in enumerate(chunks, start=1):
+            expected_hrs = pd.date_range(f"{c_start}T00:00:00Z", f"{c_end}T23:00:00Z", freq="h", tz="UTC")
+            if resume and existing_hours and all(ts in existing_hours for ts in expected_hrs):
+                logger.info("Skipping completed month chunk %d/%d (%s..%s).", idx, len(chunks), c_start, c_end)
+                chunk_logs.append({"chunk": f"{c_start}..{c_end}", "status": "skipped_complete"})
+                continue
+
+            # Fetch 14 days extra prior context so Tier 3 imputation & 48h lags have ZERO boundary warmup gaps.
+            fetch_start = (pd.Timestamp(c_start).date() - timedelta(days=14)).isoformat()
+            om_w, om_aq, _, _, _, errors = fetch_sources(
+                cfg, mode="backfill", start_date=fetch_start, end_date=c_end
+            )
+            emit_from = pd.Timestamp(f"{c_start}T00:00:00Z")
+            emit_to = pd.Timestamp(f"{c_end}T23:00:00Z")
+
+            raw_df, fused_df, feat_df, summary = build_pipeline_tables(
+                city_cfg=cfg,
+                om_weather=om_w,
+                om_aq=om_aq,
+                source_errors=errors,
+                ingested_at_utc=now_utc,
+                emit_from_utc=emit_from,
+                emit_to_utc=emit_to,
+            )
+            # Keep raw_observations strictly inside the chunk date range (no duplicate overlap rows).
+            if not raw_df.empty:
+                raw_df = raw_df[(raw_df["snapshot_hour"] >= emit_from) & (raw_df["snapshot_hour"] <= emit_to)].reset_index(drop=True)
+
+            gap_hrs = int(len(expected_hrs) - len(fused_df)) if not fused_df.empty else len(expected_hrs)
+            imputed_temp = int(fused_df["temperature_c_was_imputed"].sum()) if "temperature_c_was_imputed" in fused_df.columns else 0
+            logger.info(
+                "Backfill chunk %d/%d (%s..%s): raw=%d fused=%d feat=%d missing_hrs=%d imputed_temp=%d errors=%s",
+                idx, len(chunks), c_start, c_end, len(raw_df), len(fused_df), len(feat_df), gap_hrs, imputed_temp, errors,
+            )
+
+            if fgs is not None:
+                # Historical backfill writes offline only (never touches online RonDB/Kafka hot path).
+                if not raw_df.empty:
+                    _insert_with_retry(fgs["raw"], raw_df, storage="offline", wait_for_job=wait_for_job)
+                if not fused_df.empty:
+                    _insert_with_retry(fgs["fused"], fused_df, storage="offline", wait_for_job=wait_for_job)
+                if not feat_df.empty:
+                    _insert_with_retry(fgs["features"], feat_df, storage="offline", wait_for_job=wait_for_job)
+
+            total_raw += len(raw_df)
+            total_fused += len(fused_df)
+            total_feat += len(feat_df)
+            total_gaps += gap_hrs
+            chunk_logs.append(
+                {
+                    "chunk": f"{c_start}..{c_end}",
+                    "status": "ok" if not errors else "partial_error",
+                    "fused_rows": len(fused_df),
+                    "missing_hours": gap_hrs,
+                    "imputed_temp_hours": imputed_temp,
+                    "qa_48h_mad": summary["aqi_qa_48h_mad"],
+                    "errors": errors,
+                }
+            )
+            if idx < len(chunks) and rate_limit_sleep_sec > 0:
+                time.sleep(rate_limit_sleep_sec)
+    finally:
+        if hw_ctx is not None:
+            hw_ctx.__exit__(None, None, None)
+
+    print(
+        f"[BACKFILL] {cfg.name} ({start_date}..{end_date}, {len(chunks)} chunks, dry_run={dry_run}): "
+        f"raw={total_raw}, fused={total_fused}, features={total_feat}, missing_hrs={total_gaps}"
+    )
+    return {
+        "raw_rows": total_raw,
+        "fused_rows": total_fused,
+        "feature_rows": total_feat,
+        "missing_hours": total_gaps,
+        "chunks": chunk_logs,
+    }
+
+
 def run_pipeline(
     *,
     mode: str,
@@ -478,8 +641,11 @@ def run_pipeline(
     dry_run: bool = False,
     city_slug: str | None = None,
     lookback_hours: int = LIVE_LOOKBACK_HOURS,
+    live_write_hours: int | None = None,
+    wait_for_job: bool | None = None,
+    resume: bool = True,
 ) -> dict[str, Any]:
-    """Execute one live or backfill feature pipeline run."""
+    """Execute one live or chunked backfill feature pipeline run."""
     if mode not in {"live", "backfill"}:
         raise ValueError("mode must be 'live' or 'backfill'.")
     if lookback_hours < LIVE_LOOKBACK_HOURS:
@@ -489,21 +655,34 @@ def run_pipeline(
 
     load_dotenv(REPO_ROOT / ".env")
     cfg = load_city_config(city_slug)
+    write_n = live_write_hours if live_write_hours is not None else load_live_write_hours()
+    # Non-blocking writes by default in live/CI mode; backfill defaults to True for clean sequencing.
+    should_wait = (mode == "backfill") if wait_for_job is None else wait_for_job
+
+    if mode == "backfill":
+        assert start_date and end_date
+        return _run_backfill_chunked(
+            cfg=cfg,
+            start_date=start_date,
+            end_date=end_date,
+            dry_run=dry_run,
+            wait_for_job=should_wait,
+            resume=resume,
+        )
+
     now_utc = datetime.now(timezone.utc)
     current_hour_utc = pd.Timestamp(now_utc).floor("h")
-
-    # Fetch 15 days in live mode when store has no lookback yet so first live run is complete.
+    # Fetch 15 days only if bootstrapping; otherwise 2 days + store lookback covers >= 336h.
     live_past_days = 15
     om_w, om_aq, ow_w, ow_aq, aqicn_readings, errors = fetch_sources(
         cfg,
-        mode=mode,
-        start_date=start_date,
-        end_date=end_date,
+        mode="live",
+        start_date=None,
+        end_date=None,
         past_days=live_past_days,
     )
-
-    emit_to = current_hour_utc if mode == "live" else None
-    emit_from = (current_hour_utc - pd.Timedelta(hours=48)) if mode == "live" else None
+    emit_to = current_hour_utc
+    delta_emit_from = current_hour_utc - pd.Timedelta(hours=write_n - 1)
 
     if dry_run:
         raw_df, fused_df, feat_df, summary = build_pipeline_tables(
@@ -515,23 +694,19 @@ def run_pipeline(
             aqicn_parsed_readings=aqicn_readings,
             source_errors=errors,
             ingested_at_utc=now_utc,
-            emit_from_utc=emit_from,
+            emit_from_utc=delta_emit_from,
             emit_to_utc=emit_to,
         )
-        print(f"[DRY-RUN] {cfg.name} ({mode}): raw={len(raw_df)}, fused={len(fused_df)}, features={len(feat_df)}, qa_48h_mad={summary['aqi_qa_48h_mad']}, errors={errors}")
+        if not raw_df.empty:
+            raw_df = raw_df[(raw_df["snapshot_hour"] >= delta_emit_from) & (raw_df["snapshot_hour"] <= emit_to)].reset_index(drop=True)
+        print(f"[DRY-RUN] {cfg.name} (live, write_n={write_n}h): raw={len(raw_df)}, fused={len(fused_df)}, features={len(feat_df)}, qa_48h_mad={summary['aqi_qa_48h_mad']}, errors={errors}")
         return summary
 
     with connect_hopsworks() as hw:
         fgs = ensure_feature_groups(hw.feature_store)
-        hist_lookback = None
-        if mode == "live":
-            since = current_hour_utc - pd.Timedelta(hours=lookback_hours)
-            hist_lookback = _read_fused_lookback(fgs["fused"], city_slug=cfg.slug, since_utc=since)
-            if hist_lookback is not None and not hist_lookback.empty:
-                emit_from = current_hour_utc - pd.Timedelta(hours=48)
-            else:
-                # Bootstrap first live run: emit all fetched hours (keeps lookback seeded in store!).
-                emit_from = None
+        since = current_hour_utc - pd.Timedelta(hours=lookback_hours)
+        hist_lookback = _read_fused_lookback(fgs["fused"], city_slug=cfg.slug, since_utc=since)
+        emit_from = delta_emit_from if (hist_lookback is not None and not hist_lookback.empty) else None
 
         raw_df, fused_df, feat_df, summary = build_pipeline_tables(
             city_cfg=cfg,
@@ -547,22 +722,26 @@ def run_pipeline(
             emit_to_utc=emit_to,
         )
 
-        # Clip raw_observations in live mode to avoid uploading future forecast hours past current hour.
-        if mode == "live" and not raw_df.empty:
-            raw_df = raw_df[raw_df["snapshot_hour"] <= current_hour_utc].reset_index(drop=True)
-
+        # In live delta mode, write only newest N hours (keeping AQICN/OW snapshots at current hour).
         if not raw_df.empty:
-            fgs["raw"].insert(raw_df, write_options={"wait_for_job": True})
+            raw_df = raw_df[raw_df["snapshot_hour"] <= current_hour_utc]
+            if emit_from is not None:
+                raw_df = raw_df[raw_df["snapshot_hour"] >= emit_from]
+            raw_df = raw_df.reset_index(drop=True)
+
+        w_opts = {"wait_for_job": should_wait}
+        if not raw_df.empty:
+            fgs["raw"].insert(raw_df, write_options=w_opts)
         if not fused_df.empty:
-            fgs["fused"].insert(fused_df, write_options={"wait_for_job": True})
+            fgs["fused"].insert(fused_df, write_options=w_opts)
         if not feat_df.empty:
-            fgs["features"].insert(feat_df, write_options={"wait_for_job": True})
+            fgs["features"].insert(feat_df, write_options=w_opts)
 
         summary["raw_rows"] = len(raw_df)
         print(
-            f"[LIVE-FS] {cfg.name} ({mode}): upserted raw={len(raw_df)}, fused={len(fused_df)}, "
-            f"features={len(feat_df)}, qa_48h_mad={summary['aqi_qa_48h_mad']}, qa_warn={summary['aqi_qa_warning']}, "
-            f"errors={errors}"
+            f"[LIVE-FS] {cfg.name} (live, write_n={write_n}h, wait={should_wait}): upserted raw={len(raw_df)}, "
+            f"fused={len(fused_df)}, features={len(feat_df)}, qa_48h_mad={summary['aqi_qa_48h_mad']}, "
+            f"qa_warn={summary['aqi_qa_warning']}, errors={errors}"
         )
         return summary
 
@@ -575,6 +754,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--end", dest="end_date", help="Backfill end date YYYY-MM-DD (UTC)")
     parser.add_argument("--city", dest="city_slug", default=None, help="Optional city override slug")
     parser.add_argument("--dry-run", action="store_true", help="Compute without writing to Hopsworks")
+    parser.add_argument("--wait", dest="wait_for_job", action="store_true", default=None, help="Wait for Hopsworks offline job")
+    parser.add_argument("--no-resume", dest="resume", action="store_false", default=True, help="Re-upload already complete months")
     args = parser.parse_args(argv)
     run_pipeline(
         mode=args.mode,
@@ -582,6 +763,8 @@ def main(argv: list[str] | None = None) -> int:
         end_date=args.end_date,
         dry_run=args.dry_run,
         city_slug=args.city_slug,
+        wait_for_job=args.wait_for_job,
+        resume=args.resume,
     )
     return 0
 

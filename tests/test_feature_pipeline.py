@@ -142,3 +142,31 @@ def test_partial_source_failure_logs_error_row_and_keeps_raw_key_intact() -> Non
     assert aq_row["obs_time"] == pd.Timestamp("2026-12-11T19:00:00Z")
     assert aq_row["age_hours_at_ingest"] == pytest.approx(5.25)
     assert bool(aq_row["is_fresh"]) is True
+
+
+def test_delta_write_6h_is_idempotent_and_matches_full_write() -> None:
+    cfg = load_city_config("delhi")
+    w, aq = _synthetic_om(hours=24 * 16)
+    ing = datetime(2026, 12, 26, 0, 0, tzinfo=timezone.utc)
+    emit_to = pd.Timestamp(w["timestamp"].iloc[-1])
+    emit_from = emit_to - pd.Timedelta(hours=5)  # 6 newest hours
+
+    _, fused_full, feat_full, _ = build_pipeline_tables(
+        city_cfg=cfg, om_weather=w, om_aq=aq, ingested_at_utc=ing
+    )
+    _, fused_delta1, feat_delta1, _ = build_pipeline_tables(
+        city_cfg=cfg, om_weather=w, om_aq=aq, ingested_at_utc=ing, emit_from_utc=emit_from, emit_to_utc=emit_to
+    )
+    _, fused_delta2, feat_delta2, _ = build_pipeline_tables(
+        city_cfg=cfg, om_weather=w, om_aq=aq, ingested_at_utc=ing, emit_from_utc=emit_from, emit_to_utc=emit_to
+    )
+
+    assert len(fused_delta1) == 6
+    assert len(feat_delta1) == 6
+    pd.testing.assert_frame_equal(fused_delta1, fused_delta2)
+    pd.testing.assert_frame_equal(feat_delta1, feat_delta2)
+
+    full_slice = fused_full[fused_full["timestamp"] >= emit_from].reset_index(drop=True)
+    feat_slice = feat_full[feat_full["timestamp"] >= emit_from].reset_index(drop=True)
+    pd.testing.assert_frame_equal(full_slice, fused_delta1)
+    pd.testing.assert_frame_equal(feat_slice, feat_delta1)

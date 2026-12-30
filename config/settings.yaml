@@ -1,2 +1,3 @@
 # Global AgentWeather runtime configuration (non-secret; secrets stay in .env).
 active_city: delhi
+live_write_hours: 6  # Read >=336h lookback, write only newest N hours to cover provider revisions

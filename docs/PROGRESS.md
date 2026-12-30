@@ -17,3 +17,12 @@
 - [x] **Step 2.4:** Implement `src/features/` + `docs/feature_catalog.md` + unit tests (correctness, local-time cyclical, no leakage)
 - [x] **Step 2.5:** Implement `src/pipelines/feature_pipeline.py` (`--mode live|backfill --start --end --dry-run`) + tests (336h lookback parity, obs-hour AQICN median, partial failures)
 - [x] **Step 2.6:** Run live mode once against Hopsworks, verify row counts & 3-row sample, update `LEARNING_LOG.md`, give `phase-1b` and `phase-2` commit messages/tags
+- [x] **Step 0a:** Delta live writes (`live_write_hours: 6` in config), `wait_for_job=False` for CI, idempotency test
+- [x] **Step 0b:** Pin `pyiceberg==0.12.0` & smoke-test Hopsworks Feature View + small training-set read (`features_hourly_v1_fv`, `shape=(367, 151), tz=UTC`)
+- [x] **Step 0c:** Remove/filter `_utc_probe` row in `raw_observations` (`read_clean_raw_observations` filters `city` starting with `_`)
+- [x] **Step 0d:** Document `:00 IST -> :30 UTC` floored UTC rule + cross-corr TODO in `docs/data_contract.md`
+- [x] **Step 0e:** Create `.github/workflows/hourly_ingest.yml` + `docs/ci_cd.md`
+- [ ] **Step 1.1:** Check Hopsworks storage & run 12-month Delhi backfill in monthly resumable chunks
+- [ ] **Step 1.2:** Implement `src/training/targets.py` (t+1..t+24 shifting, forecast-only flag, Feature View + 24h purge time split) + tests + data summary
+- [ ] **Step 2.1:** Install & test-import `statsmodels` alone; run `notebooks/02_eda.ipynb` (train period only) with plots in `reports/eda/` & `reports/eda_summary.md`
+- [ ] **Step 3:** Skeptical self-audit (<= 15 lines), pytest tail, `LEARNING_LOG.md`, commit message + tag `phase-4`
