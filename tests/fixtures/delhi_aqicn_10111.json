@@ -1,0 +1,75 @@
+{
+  "status": "ok",
+  "data": {
+    "aqi": 177,
+    "idx": 10111,
+    "attributions": [
+      {
+        "url": "http://dpccairdata.com/",
+        "name": "Delhi Pollution Control Commitee (Government of NCT of Delhi)",
+        "logo": "India-DPCCC.png"
+      },
+      {
+        "url": "https://waqi.info/",
+        "name": "World Air Quality Index Project"
+      }
+    ],
+    "city": {
+      "geo": [
+        28.612498,
+        77.237388
+      ],
+      "name": "Major Dhyan Chand National Stadium, Delhi, Delhi, India",
+      "url": "https://aqicn.org/city/delhi/major-dhyan-chand-national-stadium",
+      "location": ""
+    },
+    "dominentpol": "pm25",
+    "iaqi": {
+      "co": {
+        "v": 6.4
+      },
+      "dew": {
+        "v": 7
+      },
+      "h": {
+        "v": 80.7
+      },
+      "no2": {
+        "v": 16.9
+      },
+      "o3": {
+        "v": 3.7
+      },
+      "p": {
+        "v": 986.1
+      },
+      "pm10": {
+        "v": 92
+      },
+      "pm25": {
+        "v": 177
+      },
+      "r": {
+        "v": 0.5
+      },
+      "so2": {
+        "v": 3.5
+      },
+      "t": {
+        "v": 10.1
+      },
+      "w": {
+        "v": 0.6
+      },
+      "wd": {
+        "v": 224.5
+      }
+    },
+    "time": {
+      "s": "2026-12-30 06:00:00",
+      "tz": "+05:30",
+      "v": 1798610400,
+      "iso": "2026-12-30T06:00:00+05:30"
+    }
+  }
+}

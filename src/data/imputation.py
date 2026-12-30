@@ -31,7 +31,7 @@ import numpy as np
 import pandas as pd
 
 from src.data.fusion import sincos_to_wind_deg, wind_deg_to_sincos
-from src.data.solar import KARACHI_LAT, KARACHI_LON, is_night_utc
+from src.data.solar import is_night_utc
 
 TIER1_MAX_HOURS = 2
 TIER2_MAX_HOURS = 6
@@ -87,8 +87,8 @@ def impute_series_causal(
     *,
     timestamps_utc: pd.Series | None = None,
     is_uv: bool = False,
-    lat: float = KARACHI_LAT,
-    lon: float = KARACHI_LON,
+    lat: float | None = None,
+    lon: float | None = None,
     tier1_max: int = TIER1_MAX_HOURS,
     tier2_max: int = TIER2_MAX_HOURS,
     max_gap_hours: int = TIER3_MAX_HOURS,
@@ -98,6 +98,8 @@ def impute_series_causal(
     Returns:
         `(imputed_values, was_imputed_bool, impute_method_str, gap_hours_int)`
     """
+    if is_uv and timestamps_utc is not None and (lat is None or lon is None):
+        raise ValueError("lat and lon are required when is_uv=True for solar-elevation night imputation.")
     orig = pd.to_numeric(series, errors="coerce").to_numpy(dtype=float)
     n = len(orig)
     out = orig.copy()
@@ -120,7 +122,7 @@ def impute_series_causal(
         gap_hours[i] = consecutive_missing
 
         # Physical rule for UV at night: independent of past observations & gap length.
-        if is_uv and ts_list is not None and is_night_utc(ts_list[i], lat=lat, lon=lon):
+        if is_uv and ts_list is not None and lat is not None and lon is not None and is_night_utc(ts_list[i], lat=lat, lon=lon):
             out[i] = 0.0
             was_imputed[i] = True
             methods[i] = "night_zero"
@@ -179,10 +181,10 @@ def impute_series_causal(
 def apply_causal_imputation(
     df: pd.DataFrame,
     *,
+    lat: float,
+    lon: float,
     ts_col: str = "timestamp",
     metrics: Sequence[str] = DEFAULT_CAUSAL_IMPUTE_COLS,
-    lat: float = KARACHI_LAT,
-    lon: float = KARACHI_LON,
     tier1_max: int = TIER1_MAX_HOURS,
     tier2_max: int = TIER2_MAX_HOURS,
     max_gap_hours: int = TIER3_MAX_HOURS,

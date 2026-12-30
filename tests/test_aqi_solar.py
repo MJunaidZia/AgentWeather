@@ -11,10 +11,11 @@ import pytest
 from src.data.aqi import (
     compute_hourly_us_aqi_series,
     compute_us_aqi_2024,
+    cross_check_aqi_qa,
     pm_nowcast_causal,
     pm_nowcast_single,
 )
-from src.data.solar import is_night_utc, solar_elevation_deg
+from src.data.solar import convert_utc_to_local, is_night_utc, solar_elevation_deg
 
 
 def test_pm25_2024_breakpoints_key_boundaries() -> None:
@@ -115,13 +116,37 @@ def test_hourly_us_aqi_pm_averaging_modes_match_causal_semantics() -> None:
         compute_hourly_us_aqi_series(df, pm_averaging="bad_mode")
 
 
-def test_solar_elevation_karachi_day_vs_night() -> None:
-    # Karachi is UTC+5: 07:00 UTC = 12:00 PKT (noon, high sun); 20:00 UTC = 01:00 PKT (night).
-    noon_utc = datetime(2026, 6, 21, 7, 30, tzinfo=timezone.utc)
+@pytest.mark.parametrize(
+    ("lat", "lon", "tz_name", "expected_offset_min"),
+    [
+        (28.6139, 77.2090, "Asia/Kolkata", 330),
+        (24.8607, 67.0011, "Asia/Karachi", 300),
+    ],
+)
+def test_solar_elevation_and_local_tz_for_both_cities(
+    lat: float,
+    lon: float,
+    tz_name: str,
+    expected_offset_min: int,
+) -> None:
+    noon_utc = datetime(2026, 6, 21, 7, 0, tzinfo=timezone.utc)
     midnight_utc = datetime(2026, 12, 21, 20, 0, tzinfo=timezone.utc)
 
-    assert solar_elevation_deg(noon_utc) > 65.0
-    assert is_night_utc(noon_utc) is False
+    assert solar_elevation_deg(noon_utc, lat=lat, lon=lon) > 65.0
+    assert is_night_utc(noon_utc, lat=lat, lon=lon) is False
 
-    assert solar_elevation_deg(midnight_utc) < -40.0
-    assert is_night_utc(midnight_utc) is True
+    assert solar_elevation_deg(midnight_utc, lat=lat, lon=lon) < -40.0
+    assert is_night_utc(midnight_utc, lat=lat, lon=lon) is True
+
+    local = convert_utc_to_local(pd.Series([pd.Timestamp(noon_utc)]), tz_name)
+    assert int(local.iloc[0].utcoffset().total_seconds() // 60) == expected_offset_min
+
+
+def test_cross_check_aqi_qa_warns_above_five() -> None:
+    ok_res = cross_check_aqi_qa(pd.Series([150.0] * 48), pd.Series([148.0] * 48))
+    assert ok_res["warning"] is False
+    assert ok_res["mean_abs_diff"] == 2.0
+
+    warn_res = cross_check_aqi_qa(pd.Series([150.0] * 48), pd.Series([142.0] * 48))
+    assert warn_res["warning"] is True
+    assert warn_res["mean_abs_diff"] == 8.0

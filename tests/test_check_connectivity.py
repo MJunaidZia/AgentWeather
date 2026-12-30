@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from scripts import check_connectivity as cc
+from src.config import load_city_config
 
 
 def test_redact_secrets_masks_raw_and_url_encoded_tokens() -> None:
@@ -36,7 +37,7 @@ def test_http_error_never_leaks_api_key(monkeypatch: pytest.MonkeyPatch) -> None
         raise RuntimeError(f"401 Client Error for url: https://api.openweathermap.org/data/2.5/weather?appid={secret}")
 
     monkeypatch.setattr(cc.requests, "get", fake_get)
-    result = cc.check_openweather_weather("24.8607", "67.0011", secret)
+    result = cc.check_openweather_weather("28.6139", "77.2090", secret)
 
     assert result.status == "FAIL"
     assert secret not in result.detail
@@ -51,7 +52,7 @@ def test_aqicn_invalid_token_returns_fail_without_secret(monkeypatch: pytest.Mon
     mock_resp.json.return_value = {"status": "error", "data": f"Invalid key {secret}"}
 
     monkeypatch.setattr(cc.requests, "get", lambda *a, **kw: mock_resp)
-    result = cc.check_aqicn("24.8607", "67.0011", secret)
+    result = cc.check_aqicn("28.6139", "77.2090", secret, station_id=10111)
 
     assert result.status == "FAIL"
     assert secret not in result.detail
@@ -64,23 +65,23 @@ def test_all_checks_pass_with_mocked_services(monkeypatch: pytest.MonkeyPatch) -
         resp.status_code = 200
         resp.raise_for_status.return_value = None
         if "openweathermap.org/data/2.5/weather" in url:
-            resp.json.return_value = {"name": "Karachi"}
+            resp.json.return_value = {"name": "Delhi"}
         elif "openweathermap.org/data/2.5/air_pollution" in url:
-            resp.json.return_value = {"list": [{"main": {"aqi": 3}}]}
+            resp.json.return_value = {"list": [{"main": {"aqi": 4}}]}
         elif "waqi.info" in url:
-            assert "/feed/@11790/" in url
+            assert "/feed/@10111/" in url
             fresh_iso = datetime.now(timezone.utc).isoformat()
             resp.json.return_value = {
                 "status": "ok",
                 "data": {
-                    "idx": 11790,
-                    "aqi": 112,
-                    "city": {"name": "Karachi US Consulate, Pakistan"},
+                    "idx": 10111,
+                    "aqi": 180,
+                    "city": {"name": "Major Dhyan Chand National Stadium, Delhi"},
                     "time": {"iso": fresh_iso},
                 },
             }
         elif "open-meteo.com" in url:
-            resp.json.return_value = {"current": {"uv_index": 6.2}}
+            resp.json.return_value = {"current": {"temperature_2m": 16.5}}
         else:
             raise AssertionError(f"Unexpected URL: {url}")
         return resp
@@ -99,7 +100,8 @@ def test_all_checks_pass_with_mocked_services(monkeypatch: pytest.MonkeyPatch) -
             name="agentweather",
             get_feature_store=lambda: types.SimpleNamespace(name="agentweather_fs"),
             get_model_registry=lambda: types.SimpleNamespace(name="agentweather_mr"),
-        )
+        ),
+        logout=lambda: None,
     )
 
     monkeypatch.setitem(__import__("sys").modules, "groq", fake_groq_module)
@@ -107,14 +109,13 @@ def test_all_checks_pass_with_mocked_services(monkeypatch: pytest.MonkeyPatch) -
 
     results = cc.run_all_checks(
         env={
-            "CITY_LAT": "24.8607",
-            "CITY_LON": "67.0011",
             "OPENWEATHER_API_KEY": "real_ow_key",
             "AQICN_API_KEY": "real_aqicn_key",
             "GROQ_API_KEY": "real_groq_key",
             "HOPSWORKS_API_KEY": "real_hw_key",
             "HOPSWORKS_PROJECT": "agentweather",
-        }
+        },
+        city_cfg=load_city_config("delhi"),
     )
 
     assert len(results) == 6
@@ -138,13 +139,14 @@ def test_missing_keys_report_missing_status(monkeypatch: pytest.MonkeyPatch) -> 
             "GROQ_API_KEY": "your_groq_api_key_here",
             "HOPSWORKS_API_KEY": "your_hopsworks_api_key_here",
             "HOPSWORKS_PROJECT": "your_hopsworks_project_name_here",
-        }
+        },
+        city_cfg=load_city_config("delhi"),
     )
     by_service = {r.service: r.status for r in results}
-    assert by_service["Open-Meteo (UV Index)"] == "PASS"
+    assert by_service["Open-Meteo (Weather + UV)"] == "PASS"
     assert by_service["OpenWeather 2.5 (Weather)"] == "MISSING"
     assert by_service["OpenWeather 2.5 (Air Pollution)"] == "MISSING"
-    assert by_service["AQICN (WAQI @11790)"] == "MISSING"
+    assert by_service["AQICN (WAQI @10111)"] == "MISSING"
     assert by_service["Groq LLM API"] == "MISSING"
     assert by_service["Hopsworks (FS + MR)"] == "MISSING"
 
@@ -164,7 +166,7 @@ def test_aqicn_stale_station_fails_and_prints_age(monkeypatch: pytest.MonkeyPatc
     }
     monkeypatch.setattr(cc.requests, "get", lambda *a, **kw: mock_resp)
     fixed_now = datetime(2025, 3, 4, 20, 0, tzinfo=timezone.utc)  # 9h after 11:00Z
-    result = cc.check_aqicn("24.8607", "67.0011", "tok", now_utc=fixed_now)
+    result = cc.check_aqicn("24.8607", "67.0011", "tok", station_id=11790, now_utc=fixed_now)
     assert result.status == "FAIL"
     assert "idx=11790" in result.detail
     assert "age=9.0h" in result.detail

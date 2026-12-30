@@ -115,7 +115,7 @@ def test_fuse_preserves_raw_sources_drops_pop_and_tracks_source_used() -> None:
     aqicn = pd.DataFrame(
         {
             "observed_at_utc": pd.Series(["2026-12-01T01:00:00Z"]),
-            "station_idx": [11790],
+            "station_idx": [10111],
             "aqicn_aqi": [155.0],
         }
     )
@@ -126,7 +126,7 @@ def test_fuse_preserves_raw_sources_drops_pop_and_tracks_source_used() -> None:
         ow_air_pollution=ow_aq,
         ow_weather=ow_w,
         aqicn_readings=aqicn,
-        aqi_strategy="epa2024_from_openmeteo",
+        aqicn_station_label="qa_aqicn_10111",
     )
 
     # Forbidden precipitation_probability must never appear.
@@ -144,5 +144,7 @@ def test_fuse_preserves_raw_sources_drops_pop_and_tracks_source_used() -> None:
     assert "ow_aqi_1_5" in fused.columns
     assert "om_us_aqi" in fused.columns
     assert fused.loc[1, "aqicn_aqi"] == pytest.approx(155.0)
-    assert fused.loc[1, "aqi_source_used"] == "epa2024_openmeteo_aq"
-    assert "qa_aqicn_11790" in fused.loc[1, "source_used"]
+    assert fused.loc[1, "aqi"] == pytest.approx(102.0)  # default: Open-Meteo us_aqi
+    assert fused.loc[1, "aqi_source_used"] == "openmeteo_us_aqi"
+    assert "aqi_epa2024_from_openmeteo" in fused.columns
+    assert "qa_aqicn_10111" in fused.loc[1, "source_used"]

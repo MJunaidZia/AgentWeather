@@ -25,6 +25,21 @@ Running summary of ML engineering concepts, design trade-offs, and practical les
 - **Windows Application Control Discipline:** Isolating notebook execution to `nbclient` (dropping `nbconvert`/`turbohtml`) kept the local environment clean without touching OS security policies.
 - **Silent Geo-Lookup Drift:** `feed/geo:lat;lon/` silently jumped `590 km` across the border to Ahmedabad, India (`idx=13747`) when Karachi `@11790` went offline — proving why pinning station ID **and** asserting observation freshness (`age <= 6h`) are mandatory.
 - **Verify Window Definitions Empirically:** Comparing `nowcast_12h` vs `trailing_24h` vs `shifted_24h` against Open-Meteo's per-pollutant `us_aqi_*` sub-indices immediately explained the `corr 0.66 -> 0.9998` gap in one 5-second test.
+
+---
+
+## Phase 1b — Multi-City Config Refactor (Delhi) & Hopsworks Connection Helper
+
+- **Teaching Notes:**
+  - Separating **secrets** (`.env`) from **domain config** (`config/cities/*.yaml`) prevents leaking environment-specific settings and lets us switch cities without editing code.
+  - Strict schema validation (`missing`/`unknown` keys raise `ConfigError`) catches silent typos like `max_age_hrs` immediately at startup.
+  - Multi-station **median + MAD outlier filtering** protects live ground-truth QA from stuck/faulty sensors (we literally saw Hyderabad `@14135` report `aqi=10` next to `87–92`!).
+  - Always computing cyclical calendar features in **local time** (`Asia/Kolkata`, UTC+5:30) while storing timestamps in **UTC** ensures "morning rush hour" aligns to human behavior without timezone/DST bugs.
+  - One centralized `connect_hopsworks()` context manager guarantees project-local gitignored cert dirs, cross-OS CI compatibility, secret redaction, and safe connection teardown even after exceptions.
+- **3 Concept-Check Questions (Phase 1b):**
+  1. Why do we compute **median** (with MAD outlier removal) across fresh Delhi AQICN stations instead of the **mean**?
+  2. If we store UTC timestamps in Hopsworks, why must `hour_sin`/`hour_cos` be computed in `Asia/Kolkata` (`UTC+5:30`) rather than UTC?
+  3. Why is `raw_observations` configured as **offline-only** while `fused_hourly` and `features_hourly` enable **online serving** in Hopsworks?
 Ek point monitor aur 45 km ka grid model alag kyun hote hain (local traffic, industry, ozone chemistry)?
 Jis station se comparison kiya gaya wo ab zinda nahi, to us comparison se aap kya seekh sakte ho aur kya nahi?
 Jab kisi zinda ground truth ke baghair CAMS par train kar rahe ho, to alerts ke liye us ka kya risk hai?

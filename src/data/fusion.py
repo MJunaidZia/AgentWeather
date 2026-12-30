@@ -188,7 +188,8 @@ def fuse_hourly_sources(
     start_utc: pd.Timestamp | None = None,
     end_utc: pd.Timestamp | None = None,
     pollutant_fallback_to_openweather: bool = False,
-    aqi_strategy: str = "epa2024_from_openmeteo",
+    aqi_strategy: str = "openmeteo_us_aqi",
+    aqicn_station_label: str = "qa_aqicn",
 ) -> pd.DataFrame:
     """Fuse aligned UTC hourly observations from Open-Meteo, OpenWeather, and AQICN.
 
@@ -201,9 +202,11 @@ def fuse_hourly_sources(
       (`ow_*`) is always stored alongside; fallback is disabled by default so training and
       serving keep the same source family unless explicitly enabled.
     - AQI (`aqi`):
-      - `'epa2024_from_openmeteo'`: computed causally via EPA 2024 NowCast breakpoints from
-        canonical `pm2_5..so2` concentrations (identical formula for backfill and live).
-      - `'openmeteo_us_aqi'`: uses Open-Meteo's `us_aqi` directly.
+      - `'openmeteo_us_aqi'` (default canonical target per PROJECT_CONTEXT.md): uses
+        Open-Meteo CAMS `us_aqi` directly (same column in history and live). Our
+        `aqi_epa2024_from_openmeteo` (trailing 24h, May 2024 EPA breakpoints) is kept
+        alongside as a QA cross-check (warn if 48h mean abs diff > 5.0).
+      - `'epa2024_from_openmeteo'`: alternative mode using our computed EPA 2024 column.
     - AQICN (`aqicn_*`): stored strictly as an independent ground-station QA signal.
     """
     if aqi_strategy not in {"epa2024_from_openmeteo", "openmeteo_us_aqi"}:
@@ -337,12 +340,12 @@ def fuse_hourly_sources(
         out["aqi"] = raw_om_aqi
         out["aqi_source_used"] = np.where(out["aqi"].notna(), "openmeteo_us_aqi", "missing")
 
-    # Compact row-level source_used summary string.
-    out["source_used"] = _build_row_source_summary(out)
+    # Row-level source_used summary string.
+    out["source_used"] = _build_row_source_summary(out, aqicn_station_label=aqicn_station_label)
     return out
 
 
-def _build_row_source_summary(df: pd.DataFrame) -> pd.Series:
+def _build_row_source_summary(df: pd.DataFrame, *, aqicn_station_label: str = "qa_aqicn") -> pd.Series:
     summaries: list[str] = []
     for idx in range(len(df)):
         parts: list[str] = []
@@ -357,7 +360,7 @@ def _build_row_source_summary(df: pd.DataFrame) -> pd.Series:
         if "ow_pm2_5_ugm3" in df.columns and pd.notna(df["ow_pm2_5_ugm3"].iloc[idx]):
             parts.append("qa_ow_aq")
         if "aqicn_aqi" in df.columns and pd.notna(df["aqicn_aqi"].iloc[idx]):
-            parts.append("qa_aqicn_11790")
+            parts.append(aqicn_station_label)
         summaries.append(";".join(parts) if parts else "none")
     return pd.Series(summaries, index=df.index, dtype="object")
 

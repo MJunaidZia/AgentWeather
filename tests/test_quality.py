@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 import pandas as pd
+import pytest
 
+from src.config import load_city_config
 from src.data.quality import (
     check_physical_ranges,
     check_spikes,
@@ -14,15 +16,17 @@ from src.data.quality import (
 )
 
 
-def test_physical_range_flags_karachi_impossible_values() -> None:
+@pytest.mark.parametrize("slug", ["delhi", "karachi"])
+def test_physical_range_flags_city_impossible_values(slug: str) -> None:
+    cfg = load_city_config(slug)
     df = pd.DataFrame(
         {
             "temperature_c": [25.0, -5.0, 55.0],
             "relative_humidity_pct": [60.0, 105.0, 2.0],
-            "pm2_5_ugm3": [40.0, -1.0, 1200.0],
+            "pm2_5_ugm3": [40.0, -1.0, 1600.0],
         }
     )
-    flags = check_physical_ranges(df)
+    flags = check_physical_ranges(df, bounds=cfg.quality.range_bounds)
     assert flags["temperature_c_out_of_range"].tolist() == [False, True, True]
     assert flags["relative_humidity_pct_out_of_range"].tolist() == [False, True, True]
     assert flags["pm2_5_ugm3_out_of_range"].tolist() == [False, True, True]

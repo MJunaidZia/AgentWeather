@@ -1,26 +1,30 @@
-"""Phase 0 API and Hopsworks connectivity check.
+"""API and Hopsworks connectivity check (reads city config from `config/`).
 
-Verifies that each external service required by AgentWeather is reachable and
-authenticated without ever printing secret values (API keys or tokens).
+Verifies that each external service required by AgentWeather is reachable, authenticated,
+and fresh without ever printing secret values (API keys or tokens).
 """
 
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Callable, Iterable, Sequence
 from urllib.parse import quote
 
 import requests
 from dotenv import load_dotenv
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from src.config import CityConfig, load_city_config
+from src.utils.hopsworks_conn import DEFAULT_HOST, connect_hopsworks
+
 DEFAULT_TIMEOUT_SEC = 10
-DEFAULT_CITY_LAT = "24.8607"
-DEFAULT_CITY_LON = "67.0011"
-DEFAULT_HOPSWORKS_HOST = "c.app.hopsworks.ai"
-DEFAULT_AQICN_STATION_ID = "11790"
-MAX_AQICN_AGE_HOURS = 6.0
 REDACTED = "***REDACTED***"
 
 
@@ -56,7 +60,6 @@ def redact_secrets(text: str, secrets: Iterable[str | None]) -> str:
         if encoded != secret:
             candidates.append(encoded)
 
-    # Replace longest strings first to avoid partial mask artifacts.
     for token in sorted(set(candidates), key=len, reverse=True):
         sanitized = sanitized.replace(token, REDACTED)
     return sanitized
@@ -73,7 +76,7 @@ def _get_json(
         response = requests.get(url, params=params, timeout=timeout)
         response.raise_for_status()
         return response.status_code, response.json()
-    except Exception as exc:  # noqa: BLE001 - wrap and redact before surfacing
+    except Exception as exc:  # noqa: BLE001
         safe_msg = redact_secrets(str(exc), secrets)
         raise RuntimeError(f"{type(exc).__name__}: {safe_msg}") from None
 
@@ -113,7 +116,7 @@ def check_openweather_air_pollution(lat: str, lon: str, api_key: str | None) -> 
 
 
 def _parse_aqicn_obs_utc(time_block: dict) -> tuple[datetime | None, str]:
-    """Parse AQICN timestamp preferring `time.iso` (WAQI `time.v` stores local wall-clock as UTC)."""
+    """Prefer `time.iso` because WAQI encodes local wall-clock time inside `time.v`."""
     iso_str = time_block.get("iso")
     if iso_str:
         dt = datetime.fromisoformat(str(iso_str).replace("Z", "+00:00"))
@@ -137,16 +140,16 @@ def check_aqicn(
     lon: str,
     token: str | None,
     *,
-    station_id: str | int = DEFAULT_AQICN_STATION_ID,
-    max_age_hours: float = MAX_AQICN_AGE_HOURS,
+    station_id: str | int,
+    max_age_hours: float = 6.0,
     now_utc: datetime | None = None,
 ) -> CheckResult:
-    """Verify pinned AQICN/WAQI station feed and fail if the observation is stale (>6h)."""
+    """Verify pinned AQICN/WAQI station feed and fail if observation is stale (>max_age_hours)."""
+    del lat, lon  # intentionally never query geo:
     service = f"AQICN (WAQI @{station_id})"
     if is_placeholder(token):
         return CheckResult(service, "MISSING", "AQICN_API_KEY is not set.")
     try:
-        # Always pin by numeric station ID (never geo:/city name, which silently jumps stations).
         status_code, payload = _get_json(
             f"https://api.waqi.info/feed/@{station_id}/",
             {"token": token or ""},
@@ -183,22 +186,23 @@ def check_aqicn(
 
 
 def check_open_meteo(lat: str, lon: str) -> CheckResult:
-    """Verify Open-Meteo free forecast endpoint (used for UV index and backfill)."""
-    service = "Open-Meteo (UV Index)"
+    """Verify Open-Meteo free forecast endpoint (weather + UV index)."""
+    service = "Open-Meteo (Weather + UV)"
     try:
         status_code, payload = _get_json(
             "https://api.open-meteo.com/v1/forecast",
             {
                 "latitude": lat,
                 "longitude": lon,
-                "current": "uv_index",
-                "hourly": "uv_index",
+                "current": "temperature_2m",
+                "hourly": "temperature_2m",
                 "forecast_days": "1",
+                "timezone": "UTC",
             },
             secrets=[],
         )
-        uv_now = payload.get("current", {}).get("uv_index", "n/a")
-        return CheckResult(service, "PASS", f"HTTP {status_code}, current uv_index={uv_now}.")
+        temp_now = payload.get("current", {}).get("temperature_2m", "n/a")
+        return CheckResult(service, "PASS", f"HTTP {status_code}, current temp={temp_now} C.")
     except Exception as exc:  # noqa: BLE001
         return CheckResult(service, "FAIL", str(exc))
 
@@ -220,47 +224,50 @@ def check_groq(api_key: str | None) -> CheckResult:
 
 
 def check_hopsworks(api_key: str | None, project_name: str | None, host: str) -> CheckResult:
-    """Verify Hopsworks Serverless authentication, Feature Store, and Model Registry access."""
+    """Verify Hopsworks Serverless authentication via centralized connection helper."""
     service = "Hopsworks (FS + MR)"
     if is_placeholder(api_key):
         return CheckResult(service, "MISSING", "HOPSWORKS_API_KEY is not set.")
     if is_placeholder(project_name):
         return CheckResult(service, "MISSING", "HOPSWORKS_PROJECT is not set.")
     try:
-        import hopsworks
-
-        project = hopsworks.login(
-            api_key_value=api_key,
-            project=project_name,
-            host=host,
-        )
-        fs = project.get_feature_store()
-        mr = project.get_model_registry()
-        return CheckResult(
-            service,
-            "PASS",
-            f"Connected to project '{project.name}' (FS={fs.name}, MR={mr}).",
-        )
+        with connect_hopsworks(api_key=api_key, project_name=project_name, host=host) as hw:
+            return CheckResult(
+                service,
+                "PASS",
+                f"Connected to project '{hw.project.name}' (FS={hw.feature_store.name}, MR=ok).",
+            )
     except Exception as exc:  # noqa: BLE001
         return CheckResult(service, "FAIL", redact_secrets(str(exc), [api_key]))
 
 
-def run_all_checks(env: dict[str, str] | None = None) -> list[CheckResult]:
-    """Run all Phase 0 connectivity checks using the provided env mapping or os.environ."""
+def run_all_checks(
+    env: dict[str, str] | None = None,
+    *,
+    city_cfg: CityConfig | None = None,
+) -> list[CheckResult]:
+    """Run all connectivity checks using secrets from `env` and location from `CityConfig`."""
     source = env if env is not None else os.environ
-    lat = source.get("CITY_LAT", DEFAULT_CITY_LAT)
-    lon = source.get("CITY_LON", DEFAULT_CITY_LON)
+    cfg = city_cfg or load_city_config()
+    lat = str(cfg.lat)
+    lon = str(cfg.lon)
     ow_key = source.get("OPENWEATHER_API_KEY")
     aqicn_key = source.get("AQICN_API_KEY")
     groq_key = source.get("GROQ_API_KEY")
     hw_key = source.get("HOPSWORKS_API_KEY")
     hw_project = source.get("HOPSWORKS_PROJECT")
-    hw_host = source.get("HOPSWORKS_HOST", DEFAULT_HOPSWORKS_HOST)
+    hw_host = source.get("HOPSWORKS_HOST", DEFAULT_HOST)
 
     checks: list[Callable[[], CheckResult]] = [
         lambda: check_openweather_weather(lat, lon, ow_key),
         lambda: check_openweather_air_pollution(lat, lon, ow_key),
-        lambda: check_aqicn(lat, lon, aqicn_key),
+        lambda: check_aqicn(
+            lat,
+            lon,
+            aqicn_key,
+            station_id=cfg.aqicn.primary_station_id,
+            max_age_hours=cfg.aqicn.max_age_hours,
+        ),
         lambda: check_open_meteo(lat, lon),
         lambda: check_groq(groq_key),
         lambda: check_hopsworks(hw_key, hw_project, hw_host),
@@ -269,11 +276,12 @@ def run_all_checks(env: dict[str, str] | None = None) -> list[CheckResult]:
 
 
 def main() -> int:
-    """Load .env, run connectivity checks, print a safe summary, and return exit code."""
-    load_dotenv()
-    results = run_all_checks()
+    """Load `.env` secrets + `config/` city config, run connectivity checks, print summary."""
+    load_dotenv(REPO_ROOT / ".env")
+    cfg = load_city_config()
+    results = run_all_checks(city_cfg=cfg)
 
-    print("AgentWeather Phase 0 Connectivity Check")
+    print(f"AgentWeather Connectivity Check — City: {cfg.name} ({cfg.lat}, {cfg.lon})")
     print("-" * 60)
     for res in results:
         print(f"[{res.status:7s}] {res.service}: {res.detail}")

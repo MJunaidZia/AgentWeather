@@ -9,6 +9,9 @@ import pytest
 from src.data.fusion import circular_abs_diff_deg, wind_deg_to_sincos
 from src.data.imputation import apply_causal_imputation
 
+TEST_LAT = 28.6139
+TEST_LON = 77.2090
+
 
 def _make_base_frame(hours: int = 24 * 16, start: str = "2026-12-01T00:00:00Z") -> pd.DataFrame:
     ts = pd.date_range(start=start, periods=hours, freq="h", tz="UTC")
@@ -45,7 +48,7 @@ def test_imputation_tiers_1_2_3_and_max_gap() -> None:
     df_long = _make_base_frame(hours=24 * 17)
     df_long.loc[340:365, "temperature_c"] = np.nan
 
-    res = apply_causal_imputation(df)
+    res = apply_causal_imputation(df, lat=TEST_LAT, lon=TEST_LON)
     assert res.loc[340, "temperature_c_impute_method"] == "tier1_ffill"
     assert res.loc[341, "temperature_c_impute_method"] == "tier1_ffill"
     assert bool(res.loc[340, "temperature_c_was_imputed"]) is True
@@ -56,7 +59,7 @@ def test_imputation_tiers_1_2_3_and_max_gap() -> None:
     assert res.loc[359, "temperature_c_impute_method"] == "tier3_past_same_hour_median"
     assert res.loc[361, "temperature_c_impute_method"] == "tier3_past_same_hour_median"
 
-    res_long = apply_causal_imputation(df_long)
+    res_long = apply_causal_imputation(df_long, lat=TEST_LAT, lon=TEST_LON)
     assert res_long.loc[364, "temperature_c_impute_method"] == "unimputed_max_gap"
     assert pd.isna(res_long.loc[364, "temperature_c"])
     assert bool(res_long.loc[364, "temperature_c_was_imputed"]) is False
@@ -65,7 +68,7 @@ def test_imputation_tiers_1_2_3_and_max_gap() -> None:
 def test_start_of_series_gap_never_backfills() -> None:
     df = _make_base_frame(hours=48)
     df.loc[0:2, "temperature_c"] = np.nan
-    res = apply_causal_imputation(df)
+    res = apply_causal_imputation(df, lat=TEST_LAT, lon=TEST_LON)
     for i in (0, 1, 2):
         assert pd.isna(res.loc[i, "temperature_c"])
         assert bool(res.loc[i, "temperature_c_was_imputed"]) is False
@@ -78,7 +81,7 @@ def test_precipitation_never_interpolated_or_filled() -> None:
     df.loc[4, "precipitation_mm"] = 2.0
     df.loc[7, "precipitation_mm"] = 6.0
 
-    res = apply_causal_imputation(df)
+    res = apply_causal_imputation(df, lat=TEST_LAT, lon=TEST_LON)
     assert pd.isna(res.loc[5, "precipitation_mm"])
     assert pd.isna(res.loc[6, "precipitation_mm"])
     assert bool(res.loc[5, "precipitation_mm_was_imputed"]) is False
@@ -89,7 +92,7 @@ def test_uv_night_imputed_to_zero_even_at_start_of_series() -> None:
     # 20:00 UTC == 01:00 PKT (night in Karachi)
     df = _make_base_frame(hours=6, start="2026-12-21T19:00:00Z")
     df.loc[0:2, "uv_index"] = np.nan
-    res = apply_causal_imputation(df)
+    res = apply_causal_imputation(df, lat=TEST_LAT, lon=TEST_LON)
     for i in (0, 1, 2):
         assert res.loc[i, "uv_index"] == 0.0
         assert bool(res.loc[i, "uv_index_was_imputed"]) is True
@@ -112,7 +115,7 @@ def test_wind_direction_wraparound_uses_sincos() -> None:
     gap_end = 7 * 24 + 5
     df.loc[gap_start:gap_end, ["wind_direction_deg", "wind_dir_sin", "wind_dir_cos"]] = np.nan
 
-    res = apply_causal_imputation(df)
+    res = apply_causal_imputation(df, lat=TEST_LAT, lon=TEST_LON)
     imputed_deg = float(res.loc[gap_end, "wind_direction_deg"])
     # Must be close to 0 / 360 (North), nowhere near 180 (South)!
     assert circular_abs_diff_deg(imputed_deg, 0.0) < 15.0
@@ -128,7 +131,7 @@ def test_no_future_leakage_strictly_causal() -> None:
     df.loc[349:350, "wind_dir_sin"] = np.nan
     df.loc[349:350, "wind_dir_cos"] = np.nan
 
-    res_orig = apply_causal_imputation(df)
+    res_orig = apply_causal_imputation(df, lat=TEST_LAT, lon=TEST_LON)
 
     # Radically mutate ALL rows strictly after t_check.
     df_future = df.copy()
@@ -137,7 +140,7 @@ def test_no_future_leakage_strictly_causal() -> None:
     df_future.loc[t_check + 1 :, "wind_dir_sin"] = 0.0
     df_future.loc[t_check + 1 :, "wind_dir_cos"] = -1.0
 
-    res_future = apply_causal_imputation(df_future)
+    res_future = apply_causal_imputation(df_future, lat=TEST_LAT, lon=TEST_LON)
 
     cols = ["temperature_c", "wind_direction_deg", "wind_dir_sin", "wind_dir_cos", "uv_index"]
     pd.testing.assert_frame_equal(

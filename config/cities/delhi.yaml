@@ -1,0 +1,63 @@
+city:
+  name: Delhi
+  slug: delhi
+  country: India
+  lat: 28.6139
+  lon: 77.2090
+  display_timezone: Asia/Kolkata
+
+aqicn:
+  primary_station_id: 10111       # Major Dhyan Chand National Stadium (2.77 km)
+  backup_station_ids:
+    - 2554                        # Mandir Marg (2.39 km)
+    - 10705                       # Jawaharlal Nehru Stadium (4.25 km)
+    - 10124                       # Pusa (4.41 km)
+  max_age_hours: 6.0
+  min_required_pollutants:
+    - pm25
+  outlier_mad_multiplier: 3.5
+  outlier_min_abs_diff: 50.0
+
+data_history:
+  openmeteo_aq_start_date: "2022-08-04"
+  openmeteo_hist_fc_start_date: "2021-01-01"
+
+quality:
+  # Derived from physical/climatological limits for Delhi (continental semi-arid monsoon)
+  # AND verified to comfortably contain observed 30d Open-Meteo data (2026-11-30..2026-12-29):
+  #   temp 7.1..24.9 C, RH 42..100%, precip 0..9.1 mm/h, pressure 1011.6..1026.2 hPa,
+  #   wind 0.4..13.0 km/h, uv 0..4.05, us_aqi 128..486, pm2.5 20.3..412.6, pm10 21.2..428.4,
+  #   o3 2..242, no2 5.4..204.4, so2 16.7..209.9, co 393..5400 ug/m3.
+  range_bounds:
+    temperature_c: [-2.0, 52.0]
+    relative_humidity_pct: [5.0, 100.0]
+    precipitation_mm: [0.0, 200.0]
+    pressure_hpa: [960.0, 1045.0]
+    cloud_cover_pct: [0.0, 100.0]
+    uv_index: [0.0, 15.0]
+    wind_speed_kmh: [0.0, 140.0]
+    wind_direction_deg: [0.0, 360.0]
+    wind_dir_sin: [-1.01, 1.01]
+    wind_dir_cos: [-1.01, 1.01]
+    pm2_5_ugm3: [0.0, 1500.0]
+    pm10_ugm3: [0.0, 2500.0]
+    o3_ugm3: [0.0, 600.0]
+    no2_ugm3: [0.0, 600.0]
+    so2_ugm3: [0.0, 600.0]
+    co_ugm3: [0.0, 25000.0]
+    aqi: [0.0, 500.0]
+  max_hourly_delta:
+    temperature_c: 10.0
+    relative_humidity_pct: 45.0
+    pressure_hpa: 10.0
+    wind_speed_kmh: 50.0
+    wind_direction_deg: 180.0
+    uv_index: 6.0
+    pm2_5_ugm3: 250.0
+    pm10_ugm3: 500.0
+    o3_ugm3: 180.0
+    no2_ugm3: 150.0
+    so2_ugm3: 150.0
+    co_ugm3: 5000.0
+    aqi: 150.0
+  min_stale_hours: 12

@@ -1,15 +1,17 @@
-"""Thin client for AQICN / WAQI pinned strictly to a numeric station ID (`feed/@<idx>/`).
+"""Thin client for AQICN / WAQI pinned strictly to numeric station IDs (`feed/@<idx>/`).
 
-Never resolves stations by city name so upstream station reassignments cannot silently
-change the physical sensor backing AgentWeather QA comparisons.
+Never resolves stations by city name or `geo:` coordinates so upstream station
+reassignments cannot silently switch sensors across cities or countries.
 """
 
 from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import Any
+from datetime import datetime, timezone
+from typing import Any, Sequence
 
+import numpy as np
 import pandas as pd
 import requests
 
@@ -22,7 +24,6 @@ from src.data._http import (
 )
 
 AQICN_BASE_URL = "https://api.waqi.info"
-PINNED_KARACHI_STATION_ID = 11790
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,41 @@ class StationMetadata:
     observed_at_utc: pd.Timestamp | None
     local_time_iso: str | None
     reported_iaqi_keys: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class StationEvaluation:
+    """Freshness and eligibility evaluation for a single AQICN station reading."""
+
+    station_idx: int
+    station_name: str
+    observed_at_utc: pd.Timestamp | None
+    local_time_iso: str | None
+    age_hours: float | None
+    aqicn_aqi: float | None
+    has_required_pollutants: bool
+    is_fresh: bool
+    is_eligible: bool
+    is_outlier: bool
+    dominant_pollutant: str | None
+    iaqi_pm25: float | None
+    iaqi_pm10: float | None
+    iaqi_o3: float | None
+    iaqi_no2: float | None
+    iaqi_so2: float | None
+    iaqi_co: float | None
+
+
+@dataclass(frozen=True)
+class GroundTruthSummary:
+    """Median ground-truth AQICN AQI across fresh eligible stations (QA/calibration only)."""
+
+    median_aqi: float | None
+    station_count_total: int
+    station_count_fresh: int
+    station_count_used: int
+    outlier_station_ids: tuple[int, ...]
+    stations: tuple[StationEvaluation, ...]
 
 
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
@@ -58,7 +94,7 @@ class AqicnClient:
         self,
         token: str,
         *,
-        station_id: int = PINNED_KARACHI_STATION_ID,
+        station_id: int,
         base_url: str = AQICN_BASE_URL,
         timeout: float = DEFAULT_TIMEOUT_SEC,
         max_retries: int = DEFAULT_MAX_RETRIES,
@@ -97,6 +133,17 @@ class AqicnClient:
         return payload
 
 
+def _parse_observed_utc(time_block: dict[str, Any]) -> pd.Timestamp | None:
+    """Prefer `time.iso` because WAQI encodes local wall-clock time inside `time.v`."""
+    if time_block.get("iso"):
+        return pd.Timestamp(time_block["iso"]).tz_convert("UTC")
+    if time_block.get("s") and time_block.get("tz"):
+        return pd.Timestamp(f"{time_block['s']}{time_block['tz']}").tz_convert("UTC")
+    if time_block.get("v") is not None:
+        return pd.Timestamp(int(time_block["v"]), unit="s", tz="UTC")
+    return None
+
+
 def extract_station_metadata(
     payload: dict[str, Any],
     *,
@@ -125,17 +172,7 @@ def extract_station_metadata(
         if isinstance(item, dict) and item.get("name")
     )
     time_block = data.get("time", {}) or {}
-    # IMPORTANT: AQICN/WAQI's `time.v` epoch encodes LOCAL wall-clock time as if it were UTC
-    # (e.g. "2025-03-04 16:00:00+05:00" has v=1741104000, which decodes to 16:00Z instead of 11:00Z!).
-    # Always prefer `time.iso` (which carries the explicit UTC offset) over `time.v`.
-    observed_utc: pd.Timestamp | None = None
-    if time_block.get("iso"):
-        observed_utc = pd.Timestamp(time_block["iso"]).tz_convert("UTC")
-    elif time_block.get("s") and time_block.get("tz"):
-        observed_utc = pd.Timestamp(f"{time_block['s']}{time_block['tz']}").tz_convert("UTC")
-    elif time_block.get("v") is not None:
-        observed_utc = pd.Timestamp(int(time_block["v"]), unit="s", tz="UTC")
-
+    observed_utc = _parse_observed_utc(time_block)
     iaqi = data.get("iaqi", {}) or {}
     keys = tuple(sorted(str(k) for k in iaqi.keys()))
 
@@ -164,15 +201,7 @@ def parse_station_reading(payload: dict[str, Any]) -> dict[str, Any]:
 
     data = payload["data"]
     time_block = data.get("time", {}) or {}
-    # Prefer `time.iso` over `time.v` because WAQI encodes local wall-clock time in `time.v`.
-    obs_utc: pd.Timestamp | None = None
-    if time_block.get("iso"):
-        obs_utc = pd.Timestamp(time_block["iso"]).tz_convert("UTC")
-    elif time_block.get("s") and time_block.get("tz"):
-        obs_utc = pd.Timestamp(f"{time_block['s']}{time_block['tz']}").tz_convert("UTC")
-    elif time_block.get("v") is not None:
-        obs_utc = pd.Timestamp(int(time_block["v"]), unit="s", tz="UTC")
-
+    obs_utc = _parse_observed_utc(time_block)
     iaqi = data.get("iaqi", {}) or {}
 
     def _iaqi(key: str) -> float | None:
@@ -183,7 +212,9 @@ def parse_station_reading(payload: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "station_idx": int(data.get("idx", -1)),
+        "station_name": str((data.get("city", {}) or {}).get("name", "unknown")),
         "observed_at_utc": obs_utc,
+        "local_time_iso": time_block.get("iso") or time_block.get("s"),
         "aqicn_aqi": _to_float_or_none(data.get("aqi")),
         "dominant_pollutant": data.get("dominentpol"),
         "aqicn_iaqi_pm25": _iaqi("pm25"),
@@ -197,7 +228,128 @@ def parse_station_reading(payload: dict[str, Any]) -> dict[str, Any]:
         "aqicn_pressure_hpa": _iaqi("p"),
         "aqicn_wind_ms": _iaqi("w"),
         "aqicn_dew_c": _iaqi("dew"),
+        "reported_iaqi_keys": tuple(sorted(str(k) for k in iaqi.keys())),
     }
+
+
+def evaluate_station_reading(
+    reading: dict[str, Any],
+    *,
+    now_utc: datetime,
+    max_age_hours: float,
+    min_required_pollutants: Sequence[str] = ("pm25",),
+) -> StationEvaluation:
+    """Evaluate a single parsed AQICN reading for freshness and required pollutants."""
+    ref_now = now_utc.astimezone(timezone.utc)
+    obs = reading.get("observed_at_utc")
+    obs_ts = pd.Timestamp(obs).tz_convert("UTC") if obs is not None else None
+    age_h = (ref_now - obs_ts.to_pydatetime()).total_seconds() / 3600.0 if obs_ts is not None else None
+    is_fresh = age_h is not None and age_h < max_age_hours
+
+    keys = set(reading.get("reported_iaqi_keys") or ())
+    if not keys:
+        # Derive present pollutant keys from parsed columns if caller didn't attach raw keys.
+        for pol in ("pm25", "pm10", "o3", "no2", "so2", "co"):
+            if reading.get(f"aqicn_iaqi_{pol}") is not None:
+                keys.add(pol)
+    has_req = all(p.lower() in keys and reading.get(f"aqicn_iaqi_{p.lower()}") is not None for p in min_required_pollutants)
+    aqi_val = _to_float_or_none(reading.get("aqicn_aqi"))
+    eligible = is_fresh and has_req and aqi_val is not None
+
+    return StationEvaluation(
+        station_idx=int(reading.get("station_idx", -1)),
+        station_name=str(reading.get("station_name", "unknown")),
+        observed_at_utc=obs_ts,
+        local_time_iso=reading.get("local_time_iso"),
+        age_hours=round(age_h, 3) if age_h is not None else None,
+        aqicn_aqi=aqi_val,
+        has_required_pollutants=has_req,
+        is_fresh=is_fresh,
+        is_eligible=eligible,
+        is_outlier=False,
+        dominant_pollutant=reading.get("dominant_pollutant"),
+        iaqi_pm25=reading.get("aqicn_iaqi_pm25"),
+        iaqi_pm10=reading.get("aqicn_iaqi_pm10"),
+        iaqi_o3=reading.get("aqicn_iaqi_o3"),
+        iaqi_no2=reading.get("aqicn_iaqi_no2"),
+        iaqi_so2=reading.get("aqicn_iaqi_so2"),
+        iaqi_co=reading.get("aqicn_iaqi_co"),
+    )
+
+
+def aggregate_aqicn_ground_truth(
+    readings: Sequence[dict[str, Any]],
+    *,
+    now_utc: datetime,
+    max_age_hours: float = 6.0,
+    min_required_pollutants: Sequence[str] = ("pm25",),
+    outlier_mad_multiplier: float = 3.5,
+    outlier_min_abs_diff: float = 50.0,
+) -> GroundTruthSummary:
+    """Compute MEDIAN ground-truth AQI across fresh, eligible stations with MAD outlier guard.
+
+    Outlier rule (applied only when >= 3 eligible fresh stations exist):
+        Let `m = median(aqis)` and `mad = median(|aqis - m|)`.
+        Robust scale `sigma = 1.4826 * mad`.
+        A station is flagged as an outlier iff:
+            `|aqi - m| > max(outlier_min_abs_diff, outlier_mad_multiplier * sigma)`
+        The ground-truth AQI is then the median over the non-outlier inliers (falling back
+        to all eligible stations if all were somehow flagged).
+    """
+    evals = [
+        evaluate_station_reading(
+            r,
+            now_utc=now_utc,
+            max_age_hours=max_age_hours,
+            min_required_pollutants=min_required_pollutants,
+        )
+        for r in readings
+    ]
+    fresh_count = sum(1 for e in evals if e.is_fresh)
+    eligible = [e for e in evals if e.is_eligible and e.aqicn_aqi is not None]
+
+    if not eligible:
+        return GroundTruthSummary(
+            median_aqi=None,
+            station_count_total=len(evals),
+            station_count_fresh=fresh_count,
+            station_count_used=0,
+            outlier_station_ids=(),
+            stations=tuple(evals),
+        )
+
+    vals = np.array([float(e.aqicn_aqi) for e in eligible], dtype=float)
+    base_med = float(np.median(vals))
+    outlier_ids: set[int] = set()
+
+    if len(eligible) >= 3:
+        mad = float(np.median(np.abs(vals - base_med)))
+        threshold = max(outlier_min_abs_diff, outlier_mad_multiplier * 1.4826 * mad)
+        for e in eligible:
+            if abs(float(e.aqicn_aqi) - base_med) > threshold:
+                outlier_ids.add(e.station_idx)
+
+    updated_evals: list[StationEvaluation] = []
+    inlier_vals: list[float] = []
+    for e in evals:
+        is_out = e.station_idx in outlier_ids
+        updated_evals.append(
+            StationEvaluation(
+                **{**e.__dict__, "is_outlier": is_out}
+            )
+        )
+        if e.is_eligible and e.aqicn_aqi is not None and not is_out:
+            inlier_vals.append(float(e.aqicn_aqi))
+
+    final_vals = inlier_vals if inlier_vals else [float(e.aqicn_aqi) for e in eligible]
+    return GroundTruthSummary(
+        median_aqi=round(float(np.median(final_vals)), 2),
+        station_count_total=len(evals),
+        station_count_fresh=fresh_count,
+        station_count_used=len(final_vals),
+        outlier_station_ids=tuple(sorted(outlier_ids)),
+        stations=tuple(updated_evals),
+    )
 
 
 def _to_float_or_none(value: Any) -> float | None:

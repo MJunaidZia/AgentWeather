@@ -27,6 +27,7 @@ htmlcov/
 
 # Local data, models, and runtime artifacts
 /data/
+.hopsworks_certs/
 artifacts/
 models/
 logs/

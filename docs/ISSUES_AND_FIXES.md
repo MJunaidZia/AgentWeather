@@ -60,3 +60,11 @@ Running log of architectural decisions, API constraints, bugs encountered, and f
 - **OpenWeather `air_pollution/history` retry:** Single 1-day retry (`2026-12-20`, `timeout=25s`, `max_retries=0`) returned `ReadTimeout` again on `2026-12-29`.
 - **OpenWeather vs Open-Meteo wind (`+8.66 km/h`):** Confirmed OpenWeather separates `wind.speed` and `wind.gust` in `m/s` and Open-Meteo returns `wind_speed_10m` in `km/h` (no unit or gust bug; upstream model difference, e.g., `28.91` vs `13.20 km/h` at `2026-12-29T12:00Z`).
 - **Known Limitations:** Targets are **model-derived** (Open-Meteo Historical Forecast + CAMS ~45 km), not direct physical ground-station observations. OpenWeather AQ differs strongly from CAMS (`PM2.5 +25.5 µg/m³`, `PM10 +97.6 µg/m³`, `O3 +45.6 µg/m³`). Once an independent live ground truth is verified (e.g., OpenAQ v3 Karachi station with free `X-API-Key`), calibrate CAMS-derived AQI on a held-out time split while retaining raw CAMS columns.
+
+---
+
+## [Phase 1b] Switched Active City from Karachi to Delhi
+
+- **Reason for Switching:** A live 14-city South Asian survey (`2026-12-29..2026-12-30`) proved **all 4 Pakistan US Embassy/Consulate AQICN stations are dead/stale** (`Karachi @11790` Mar 2025, `Lahore @11765` Feb 2025, `Peshawar @11791` Mar 2025, `Islamabad @11739` Feb 2026), all reporting only `pm25`. By contrast, **Delhi** has **38 active stations within 25 km** reporting all **6 pollutants** (`pm25,pm10,o3,no2,so2,co`) with sub-hour freshness (`@10111` primary, backups `@2554`, `@10705`, `@10124`).
+- **Fix:** Introduced strict multi-city YAML configuration (`config/settings.yaml`, `config/cities/delhi.yaml`, `config/cities/karachi.yaml`) and typed loader `src/config.py` (fails loudly on missing/unknown keys). Removed hardcoded Karachi defaults from `src/data/` and `scripts/` and removed `CITY_*` from `.env.example`. Kept `karachi.yaml` and Karachi fixtures as a tested second city. Added per-station AQICN freshness + median ground-truth aggregation with MAD outlier filtering (`max_age_hours=6`).
+- **AQI Target Alignment:** Per `PROJECT_CONTEXT.md`, canonical AQI target is now **Open-Meteo CAMS `us_aqi` (24h-average AQI)** in both history and live, with our `aqi.py` (trailing 24h, May 2024 EPA breakpoints) retained as a QA cross-check (warn if 48h mean abs diff > 5.0).

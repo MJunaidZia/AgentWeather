@@ -247,15 +247,14 @@ def compute_hourly_us_aqi_series(
     so2_col: str = "so2_ugm3",
     pm_averaging: str = "trailing_24h",
 ) -> pd.DataFrame:
-    """Compute strictly causal hourly US AQI (EPA 2024 breakpoints) for an hourly DataFrame.
+    """Compute strictly causal hourly 24h-average US AQI (EPA 2024 breakpoints).
 
-    Canonical Phase 1 target definition:
-        `pm_averaging="trailing_24h"` uses the strictly causal 24-hour mean ending at hour `t`
-        (`t-23..t`) for PM2.5 and PM10 with May 2024 EPA breakpoints. Empirical check on Karachi
-        14-day CAMS data showed:
-        - `nowcast_12h` vs Open-Meteo `us_aqi_pm2_5`: corr=0.6556, MAE=18.68
-        - `trailing_24h` (`t-23..t`) vs Open-Meteo `us_aqi_pm2_5`: corr=0.9980, MAE=1.41
-        - `shifted_24h` (`t-24..t-1`) vs Open-Meteo `us_aqi_pm2_5`: corr=0.9998, MAE=0.59
+    Used as the QA cross-check against Open-Meteo CAMS `us_aqi` (which is the canonical
+    AQI target). Warn when mean absolute difference over the last 48h exceeds 5.0.
+    Empirical 14-day comparison vs Open-Meteo `us_aqi_pm2_5`:
+    - `nowcast_12h`:  corr=0.6556, MAE=18.68
+    - `trailing_24h`: corr=0.9980, MAE=1.41
+    - `shifted_24h`:  corr=0.9998, MAE=0.59
 
     Args:
         pm_averaging: One of `'trailing_24h'` (default canonical target), `'shifted_24h'`,
@@ -322,3 +321,24 @@ def compute_hourly_us_aqi_series(
         },
         index=df.index,
     )
+
+
+def cross_check_aqi_qa(
+    provider_us_aqi: pd.Series,
+    computed_epa2024: pd.Series,
+    *,
+    window_hours: int = 48,
+    max_mean_abs_diff: float = 5.0,
+) -> dict[str, float | int | bool | None]:
+    """Compare Open-Meteo `us_aqi` vs our EPA-2024 24h-average AQI over the last `window_hours`.
+
+    Flags a warning when mean absolute difference exceeds `max_mean_abs_diff` (default 5.0).
+    """
+    a = pd.to_numeric(provider_us_aqi, errors="coerce").tail(window_hours)
+    b = pd.to_numeric(computed_epa2024, errors="coerce").tail(window_hours)
+    valid = a.notna() & b.notna()
+    n_valid = int(valid.sum())
+    if n_valid == 0:
+        return {"n_valid": 0, "mean_abs_diff": None, "warning": False}
+    mad = float((a[valid] - b[valid]).abs().mean())
+    return {"n_valid": n_valid, "mean_abs_diff": round(mad, 3), "warning": mad > max_mean_abs_diff}

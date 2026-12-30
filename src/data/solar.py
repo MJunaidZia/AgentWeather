@@ -1,22 +1,21 @@
-"""Pure-Python solar elevation helper (no compiled dependencies).
+"""Pure-Python solar elevation and local-timezone helpers (no compiled dependencies).
 
-Implements the standard NOAA approximate solar position equations (fractional year
-method, accurate to ~0.1–0.5 degrees) solely to determine whether the sun is below
-the horizon so UV index can safely be imputed as 0.0 at night.
+Implements the NOAA approximate solar position equations (fractional year method)
+solely to determine whether the sun is below the horizon so missing UV index values
+can safely be imputed as 0.0 at night. Coordinates are always passed explicitly from
+`CityConfig` (never hardcoded to one city).
 """
 
 from __future__ import annotations
 
 import math
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 
-KARACHI_LAT = 24.8607
-KARACHI_LON = 67.0011
 
-
-def solar_elevation_deg(timestamp_utc: datetime, lat: float = KARACHI_LAT, lon: float = KARACHI_LON) -> float:
+def solar_elevation_deg(timestamp_utc: datetime, *, lat: float, lon: float) -> float:
     """Return solar elevation angle in degrees above the horizon for a UTC datetime."""
     if timestamp_utc.tzinfo is None:
         dt = timestamp_utc.replace(tzinfo=timezone.utc)
@@ -28,10 +27,8 @@ def solar_elevation_deg(timestamp_utc: datetime, lat: float = KARACHI_LAT, lon: 
     is_leap = (dt.year % 4 == 0 and dt.year % 100 != 0) or (dt.year % 400 == 0)
     days_in_year = 366.0 if is_leap else 365.0
 
-    # Fractional year in radians (NOAA General Solar Position Calculations)
     gamma = (2.0 * math.pi / days_in_year) * (day_of_year - 1 + (hour_utc - 12.0) / 24.0)
 
-    # Equation of time (minutes)
     eq_time = 229.18 * (
         0.000075
         + 0.001868 * math.cos(gamma)
@@ -40,7 +37,6 @@ def solar_elevation_deg(timestamp_utc: datetime, lat: float = KARACHI_LAT, lon: 
         - 0.040849 * math.sin(2.0 * gamma)
     )
 
-    # Solar declination angle (radians)
     decl = (
         0.006918
         - 0.399912 * math.cos(gamma)
@@ -51,7 +47,6 @@ def solar_elevation_deg(timestamp_utc: datetime, lat: float = KARACHI_LAT, lon: 
         + 0.001480 * math.sin(3.0 * gamma)
     )
 
-    # True solar time (minutes) and hour angle (degrees -> radians)
     true_solar_time = (hour_utc * 60.0 + eq_time + 4.0 * lon) % 1440.0
     hour_angle_deg = true_solar_time / 4.0 - 180.0
     hour_angle = math.radians(hour_angle_deg)
@@ -65,11 +60,17 @@ def solar_elevation_deg(timestamp_utc: datetime, lat: float = KARACHI_LAT, lon: 
 
 def is_night_utc(
     timestamp_utc: datetime | pd.Timestamp,
-    lat: float = KARACHI_LAT,
-    lon: float = KARACHI_LON,
     *,
+    lat: float,
+    lon: float,
     elevation_threshold_deg: float = -0.833,
 ) -> bool:
     """Return True when the sun is below the refraction-adjusted horizon (UV == 0)."""
     dt = timestamp_utc.to_pydatetime() if isinstance(timestamp_utc, pd.Timestamp) else timestamp_utc
     return solar_elevation_deg(dt, lat=lat, lon=lon) <= elevation_threshold_deg
+
+
+def convert_utc_to_local(timestamps_utc: pd.Series, display_timezone: str) -> pd.Series:
+    """Convert UTC timestamps to local wall-clock timezone (e.g. `Asia/Kolkata`, `Asia/Karachi`)."""
+    tz = ZoneInfo(display_timezone)
+    return pd.to_datetime(timestamps_utc, utc=True).dt.tz_convert(tz)

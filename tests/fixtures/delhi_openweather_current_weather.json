@@ -1,0 +1,45 @@
+{
+  "coord": {
+    "lon": 77.209,
+    "lat": 28.6139
+  },
+  "weather": [
+    {
+      "id": 721,
+      "main": "Haze",
+      "description": "haze",
+      "icon": "50d"
+    }
+  ],
+  "base": "stations",
+  "main": {
+    "temp": 12.99,
+    "feels_like": 11.96,
+    "temp_min": 11.07,
+    "temp_max": 12.99,
+    "pressure": 1023,
+    "humidity": 62,
+    "sea_level": 1023,
+    "grnd_level": 996
+  },
+  "visibility": 1800,
+  "wind": {
+    "speed": 4.63,
+    "deg": 260
+  },
+  "clouds": {
+    "all": 16
+  },
+  "dt": 1798610119,
+  "sys": {
+    "type": 1,
+    "id": 9161,
+    "country": "IN",
+    "sunrise": 1798594990,
+    "sunset": 1798632211
+  },
+  "timezone": 19800,
+  "id": 1260877,
+  "name": "Parliament House, Delhi",
+  "cod": 200
+}

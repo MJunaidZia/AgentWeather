@@ -2,7 +2,8 @@
 
 End-to-end serverless ML and multi-agent system that forecasts a 24-hour trajectory
 (AQI, temperature, precipitation, rain probability, humidity, UV index, wind speed,
-and wind direction sin/cos) for **Karachi**.
+and wind direction sin/cos) for **Delhi, India** (configured in `config/settings.yaml`;
+Karachi kept as a tested second city config).
 
 ## Python Version
 

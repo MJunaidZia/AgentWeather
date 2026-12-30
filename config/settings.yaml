@@ -1,0 +1,2 @@
+# Global AgentWeather runtime configuration (non-secret; secrets stay in .env).
+active_city: delhi

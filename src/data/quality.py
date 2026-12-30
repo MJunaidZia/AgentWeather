@@ -1,7 +1,7 @@
-"""Data quality checks tailored to Karachi coastal weather and air quality.
+"""Data quality checks with city-configurable physical bounds and thresholds.
 
 Checks implemented (all pure functions):
-1. Physical-range bounds (Karachi-plausible extremes, documented below).
+1. Physical-range bounds (supplied via `CityConfig.quality.range_bounds` from YAML).
 2. Spike / abrupt hour-to-hour change checks (circular difference for wind direction).
 3. Stale / repeated-value (flatline) detection (ignoring exact 0.0 for precipitation/UV).
 4. UTC hourly timestamp continuity (duplicates, gaps, unsorted rows, non-UTC tz, offsets).
@@ -15,24 +15,24 @@ from typing import Mapping, Sequence
 import numpy as np
 import pandas as pd
 
-# Karachi (24.8607 N, 67.0011 E, coastal semi-arid tropical climate) plausible bounds.
-KARACHI_RANGE_BOUNDS: dict[str, tuple[float, float]] = {
-    "temperature_c": (0.0, 50.0),          # Historical lows ~0-5 C, summer extremes ~47-48 C
-    "relative_humidity_pct": (5.0, 100.0), # Dry winter winds to saturated monsoon air
-    "precipitation_mm": (0.0, 200.0),      # Extreme monsoon cloudburst upper bound (mm/h)
-    "pressure_hpa": (960.0, 1045.0),       # Sea-level; tropical cyclones can dip near ~970 hPa
+# Generic fallback physical bounds (prefer passing CityConfig.quality.range_bounds).
+DEFAULT_RANGE_BOUNDS: dict[str, tuple[float, float]] = {
+    "temperature_c": (-10.0, 55.0),
+    "relative_humidity_pct": (0.0, 100.0),
+    "precipitation_mm": (0.0, 250.0),
+    "pressure_hpa": (950.0, 1050.0),
     "cloud_cover_pct": (0.0, 100.0),
-    "uv_index": (0.0, 15.0),               # Subtropical summer clear-sky peak ~11-13
-    "wind_speed_kmh": (0.0, 160.0),        # Includes severe Arabian Sea cyclonic gusts
+    "uv_index": (0.0, 16.0),
+    "wind_speed_kmh": (0.0, 180.0),
     "wind_direction_deg": (0.0, 360.0),
     "wind_dir_sin": (-1.01, 1.01),
     "wind_dir_cos": (-1.01, 1.01),
-    "pm2_5_ugm3": (0.0, 1000.0),
-    "pm10_ugm3": (0.0, 2000.0),            # Dust storms can spike PM10 above 1000 ug/m3
+    "pm2_5_ugm3": (0.0, 1500.0),
+    "pm10_ugm3": (0.0, 2500.0),
     "o3_ugm3": (0.0, 600.0),
-    "no2_ugm3": (0.0, 500.0),
-    "so2_ugm3": (0.0, 500.0),
-    "co_ugm3": (0.0, 20000.0),
+    "no2_ugm3": (0.0, 600.0),
+    "so2_ugm3": (0.0, 600.0),
+    "co_ugm3": (0.0, 25000.0),
     "aqi": (0.0, 500.0),
 }
 
@@ -131,9 +131,9 @@ def check_timestamp_continuity(
 def check_physical_ranges(
     df: pd.DataFrame,
     *,
-    bounds: Mapping[str, tuple[float, float]] = KARACHI_RANGE_BOUNDS,
+    bounds: Mapping[str, tuple[float, float]] = DEFAULT_RANGE_BOUNDS,
 ) -> pd.DataFrame:
-    """Return boolean DataFrame flagging values outside Karachi-plausible bounds."""
+    """Return boolean DataFrame flagging values outside configured physical bounds."""
     flags = pd.DataFrame(index=df.index)
     for col, (lo, hi) in bounds.items():
         if col not in df.columns:
@@ -190,7 +190,7 @@ def check_stale_runs(
     """Flag stuck/flatlined sensors repeating the exact same value for >= `min_run_hours`."""
     if min_run_hours < 2:
         raise ValueError("min_run_hours must be >= 2.")
-    target_cols = list(columns) if columns is not None else [c for c in KARACHI_RANGE_BOUNDS if c in df.columns]
+    target_cols = list(columns) if columns is not None else [c for c in DEFAULT_RANGE_BOUNDS if c in df.columns]
     flags = pd.DataFrame(index=df.index)
 
     for col in target_cols:
@@ -228,7 +228,7 @@ def run_quality_checks(
     df: pd.DataFrame,
     *,
     ts_col: str = "timestamp",
-    bounds: Mapping[str, tuple[float, float]] = KARACHI_RANGE_BOUNDS,
+    bounds: Mapping[str, tuple[float, float]] = DEFAULT_RANGE_BOUNDS,
     max_hourly_delta: Mapping[str, float] = DEFAULT_MAX_HOURLY_DELTA,
     min_stale_hours: int = 12,
 ) -> QualityReport:
